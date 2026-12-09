@@ -1547,14 +1547,20 @@ window.__ModuleLoader__.load({
       }
       function isRunning(workspace, statuses) {
         if (!workspace) return false
-        if (workspace.running === true) return true
         var ids = workspace.sessionIds
-        if (!ids || !statuses) return false
-        for (var i = 0; i < ids.length; i += 1) {
-          var entry = typeof statuses.get === 'function' ? statuses.get(ids[i]) : statuses[ids[i]]
-          if (entry && entry.running === true) return true
+        if (ids && statuses) {
+          // 实时状态优先：只要能从 uiSession 读到该工作区任一会话的状态，
+          // 就完全以它为准，避免快照里的 running 在任务结束后仍为 true 而让霓虹常驻。
+          var known = false
+          for (var i = 0; i < ids.length; i += 1) {
+            var entry = typeof statuses.get === 'function' ? statuses.get(ids[i]) : statuses[ids[i]]
+            if (entry === undefined || entry === null) continue
+            known = true
+            if (entry.running === true) return true
+          }
+          if (known) return false
         }
-        return false
+        return workspace.running === true
       }
       function syncStyleTag(workspaces) {
         var tag = ensureStyleTag()

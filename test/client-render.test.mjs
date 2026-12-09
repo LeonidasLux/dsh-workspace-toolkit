@@ -1000,6 +1000,19 @@ decoStore.set({ phase: 'ready', error: '', snapshot: Object.assign({}, liveSnaps
 }) })
 decorator.decorateNow()
 check('decorator falls back to the snapshot running flag', nativeDoc.querySelector('style[data-wtk="styles"]').textContent.includes('animation:wtk-neon-sweep'))
+sessionStatuses.set('s1', { running: false })
+decorator.decorateNow()
+check('live idle status clears a stale snapshot running flag', !nativeDoc.querySelector('style[data-wtk="styles"]').textContent.includes('wtk-neon-sweep'))
+
+decorator.attach()
+sessionStatuses.set('s1', { running: true })
+sessionStatusListeners.forEach((listener) => listener())
+await settle(4)
+check('session status subscription repaints the neon sweep', nativeDoc.querySelector('style[data-wtk="styles"]').textContent.includes('animation:wtk-neon-sweep'))
+sessionStatuses.set('s1', { running: false })
+sessionStatusListeners.forEach((listener) => listener())
+await settle(4)
+check('session status subscription clears the neon sweep at task end', !nativeDoc.querySelector('style[data-wtk="styles"]').textContent.includes('wtk-neon-sweep'))
 
 
 decorator.dispose()
