@@ -444,7 +444,7 @@ const exported = captured.factory(moduleRequire)
 const internals = exported.__internals
 
 check('module shape name', exported.name === '@ylhsweet/dsh-workspace-toolkit')
-check('inject list', Array.isArray(exported.inject) && exported.inject.join(',') === 'slots,locale,layout,contextMenus')
+check('inject list', Array.isArray(exported.inject) && exported.inject.join(',') === 'slots,locale,layout,contextMenus,uiSession')
 check('apply is exported', typeof exported.apply === 'function')
 check('no sidebar.workspaces registration in client.js', source.indexOf('sidebar.workspaces') === -1)
 
@@ -606,6 +606,15 @@ const registered = []
 const injected = []
 const cleanups = []
 const menuRegistrations = []
+const sessionStatuses = new Map()
+const sessionStatusListeners = new Set()
+const sessionStatus = {
+  getSnapshot() { return sessionStatuses },
+  subscribe(listener) {
+    sessionStatusListeners.add(listener)
+    return () => { sessionStatusListeners.delete(listener) }
+  },
+}
 const applyCtx = {
   effect(fn) {
     const cleanup = fn()
@@ -631,6 +640,7 @@ const applyCtx = {
   contextMenus: {
     register(input) { menuRegistrations.push(input); return () => {} },
   },
+  uiSession: { sessionStatus },
 }
 
 exported.apply(applyCtx)
@@ -657,10 +667,13 @@ const pinnedActions = typeof menuRegistration.resolve === 'function'
   ? menuRegistration.resolve({ workspaceId: 'ws-a', path: '/tmp/a', displayTitle: '主项目' })
   : []
 const pinnedIds = pinnedActions.map((action) => action.id).join(',')
-check('workspace menu returns pin + one config entry', pinnedIds === 'pin,config', pinnedIds)
-check('pinned workspace pin action unpins', pinnedActions[0] && pinnedActions[0].label === '取消置顶' && pinnedActions[0].icon && pinnedActions[0].icon.key === 'workspace.unpin' && pinnedActions[0].separatorBefore === true)
-check('config entry opens the panel', pinnedActions[1] && pinnedActions[1].label === '工作区配置' && pinnedActions[1].icon && pinnedActions[1].icon.key === 'workspace-toolkit.icon')
-check('config entry has no color submenu', pinnedActions[1] && pinnedActions[1].children === undefined)
+check('workspace menu returns pin-top + unpin + copy actions + config for pinned workspace', pinnedIds === 'pin-top,unpin,copyPath,copyRelativePath,config', pinnedIds)
+check('pinned workspace top action pins to front', pinnedActions[0] && pinnedActions[0].label === '置顶到最前' && pinnedActions[0].icon && pinnedActions[0].icon.key === 'workspace.pin' && pinnedActions[0].separatorBefore === true)
+check('pinned workspace second action unpins', pinnedActions[1] && pinnedActions[1].label === '取消置顶' && pinnedActions[1].icon && pinnedActions[1].icon.key === 'workspace.unpin')
+check('copy path action copies the absolute workspace path', pinnedActions[2] && pinnedActions[2].label === '复制路径' && pinnedActions[2].icon && pinnedActions[2].icon.key === 'workspace.copy')
+check('copy relative path action uses the workspace folder name', pinnedActions[3] && pinnedActions[3].label === '复制相对路径' && pinnedActions[3].icon && pinnedActions[3].icon.key === 'workspace.copy')
+check('config entry opens the panel', pinnedActions[4] && pinnedActions[4].label === '工作区配置' && pinnedActions[4].icon && pinnedActions[4].icon.key === 'workspace-toolkit.icon')
+check('config entry has no color submenu', pinnedActions[4] && pinnedActions[4].children === undefined)
 const noTargetActions = typeof menuRegistration.resolve === 'function' ? menuRegistration.resolve({ displayTitle: 'x' }) : null
 check('workspace menu without workspaceId returns empty', Array.isArray(noTargetActions) && noTargetActions.length === 0)
 const menuStore = internals.createStore()
@@ -668,6 +681,24 @@ menuStore.set({ phase: 'ready', error: '', snapshot: SNAPSHOT })
 const menuBackend = { patchMeta: () => Promise.resolve(SNAPSHOT) }
 const unpinnedActions = internals.workspaceMenuActions({}, menuStore, menuBackend, t, { workspaceId: 'ws-b' })
 check('unpinned workspace pin action pins', unpinnedActions[0] && unpinnedActions[0].label === '置顶工作区' && unpinnedActions[0].icon.key === 'workspace.pin')
+
+// 复制动作：绝对路径原样写入，相对路径写工作区文件夹名（相对父目录）。
+const navDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+const clipboardWrites = []
+const notices = []
+Object.defineProperty(globalThis, 'navigator', {
+  value: { clipboard: { writeText: async (text) => { clipboardWrites.push(text) } } },
+  configurable: true,
+})
+const copyCtx = { contextMenus: { notify(text, ok) { notices.push({ text, ok }) } } }
+const copyActions = internals.workspaceMenuActions(copyCtx, menuStore, menuBackend, t, { workspaceId: 'ws-b', path: '/tmp/b/' })
+await copyActions.find((action) => action.id === 'copyPath').run()
+await copyActions.find((action) => action.id === 'copyRelativePath').run()
+check('copy path writes the absolute path', clipboardWrites[0] === '/tmp/b/')
+check('copy relative path writes the folder name', clipboardWrites[1] === 'b')
+check('copy actions notify success', notices.length === 2 && notices.every((notice) => notice.ok === true && notice.text === '已复制路径'))
+if (navDescriptor) Object.defineProperty(globalThis, 'navigator', navDescriptor)
+else delete globalThis.navigator
 
 // ------------------------------------------------------------ backend
 
@@ -706,6 +737,7 @@ check('settings page renders sessions chip', settingsText.includes('会话数 3'
 check('settings page renders model option', settingsText.includes('DeepSeek Chat'))
 check('settings page no longer renders sidebar entry switch', settingsHost.querySelectorAll('[role="switch"]').length === 0 && !settingsText.includes('在左侧边栏显示'))
 check('settings page renders color swatches', settingsHost.querySelectorAll('button[class*="wtk-swatch"]').length === 16)
+check('settings page renders pin-to-front for pinned workspace', findButtonByText(settingsHost, '置顶到最前') !== null)
 
 // ------------------------------------------------------------ 自定义供应商 UI
 
@@ -875,7 +907,7 @@ const reportCalls = []
 const decoStore = internals.createStore()
 decoStore.set({ phase: 'ready', error: '', snapshot: SNAPSHOT })
 const decoBackend = { refresh: async () => SNAPSHOT }
-const decorator = internals.createDecorator({}, decoStore, decoBackend, t, (label, error) => reportCalls.push(label), nativeDoc)
+const decorator = internals.createDecorator(applyCtx, decoStore, decoBackend, t, (label, error) => reportCalls.push(label), nativeDoc)
 
 function spansFor(id) {
   return nativeRows[id].querySelectorAll('[data-wtk]')
@@ -887,7 +919,7 @@ check('decorator pin span has svg and title', nativeRows['ws-a'].querySelector('
 check('decorator appends note span', nativeRows['ws-a'].querySelectorAll('span[data-wtk="note"]').length === 1)
 check('decorator note text', nativeRows['ws-a'].querySelector('span[data-wtk="note"]').textContent === '（核心）')
 check('decorator never appends tokens span', nativeRows['ws-a'].querySelectorAll('span[data-wtk="tokens"]').length === 0)
-check('decorator appends model span', nativeRows['ws-a'].querySelector('span[data-wtk="model"]').textContent === 'deepseek-ch…')
+check('decorator model span uses model display name', nativeRows['ws-a'].querySelector('span[data-wtk="model"]').textContent === 'DeepSeek Ch…')
 const decoKinds = nativeRows['ws-a'].querySelectorAll('[data-wtk]').map((node) => node.getAttribute('data-wtk')).join(',')
 check('decorator order pin→note→model', decoKinds === 'pin,note,model', decoKinds)
 check('decorator has no token chip style', !internals.STYLE_TEXT.includes('span[data-wtk="tokens"]{'))
@@ -946,6 +978,29 @@ const collapsePaths = toggleButton2.querySelectorAll('path').map((node) => node.
 check('toggle-all collapse chevrons point the same way', collapsePaths.length === 2 && collapsePaths.every((d) => d.includes('l3.4 3.4')))
 toggleButton2.click()
 check('toggle-all collapses both rows', nativeRows['ws-a'].getAttribute('aria-expanded') === 'false' && nativeRows['ws-b'].getAttribute('aria-expanded') === 'false')
+
+const liveSnapshot = Object.assign({}, SNAPSHOT, {
+  workspaces: [
+    Object.assign({}, SNAPSHOT.workspaces[0], { sessionIds: ['s1'], running: false }),
+    Object.assign({}, SNAPSHOT.workspaces[1], { sessionIds: [], running: false }),
+  ],
+})
+decoStore.set({ phase: 'ready', error: '', snapshot: liveSnapshot })
+sessionStatuses.set('s1', { running: true })
+decorator.decorateNow()
+const neonStyle = nativeDoc.querySelector('style[data-wtk="styles"]').textContent
+check('decorator adds neon sweep for a running session', neonStyle.includes('[data-row-key="workspace:ws-a"] [class*="_title"]::after') && neonStyle.includes('animation:wtk-neon-sweep'))
+check('neon keyframes live in the plugin stylesheet', internals.STYLE_TEXT.includes('@keyframes wtk-neon-sweep'))
+check('neon rule only targets the running workspace', neonStyle.split('animation:wtk-neon-sweep').length === 2)
+sessionStatuses.delete('s1')
+decorator.decorateNow()
+check('decorator removes neon sweep when the task ends', !nativeDoc.querySelector('style[data-wtk="styles"]').textContent.includes('wtk-neon-sweep'))
+decoStore.set({ phase: 'ready', error: '', snapshot: Object.assign({}, liveSnapshot, {
+  workspaces: [Object.assign({}, liveSnapshot.workspaces[0], { running: true }), liveSnapshot.workspaces[1]],
+}) })
+decorator.decorateNow()
+check('decorator falls back to the snapshot running flag', nativeDoc.querySelector('style[data-wtk="styles"]').textContent.includes('animation:wtk-neon-sweep'))
+
 
 decorator.dispose()
 check('decorator dispose removes own nodes', nativeDoc.querySelectorAll('[data-wtk]').length === 0)

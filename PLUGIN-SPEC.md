@@ -51,6 +51,7 @@
       "pinned": false,
       "note": "",
       "color": "",
+      "running": false,
       "model": { "provider": "deepseek-official", "model": "deepseek-flash", "reasoningEffort": "..." },
       "usage": { "inputTokens": 0, "outputTokens": 0, "totalTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0, "reasoningTokens": 0, "sessions": 0 },
       "sessionCount": 0
@@ -64,11 +65,13 @@
 - `workspace[]` 顺序 = `workspaceRegistry.list()` 顺序（已含置顶效果）。
 - `model` 为 `null` 表示「跟随当前模型」。
 - `color` 为空串表示默认色；非空为 CSS 颜色字符串（`#rgb`/`rgb()`/`hsl()` 或主题 token 名，host 侧做白名单校验，只允许 `#hex`、`rgb()/rgba()/hsl()/hsla()`、`var(--dsw-*)`）。
+- `running` 表示该工作区是否有会话正在执行（host 读取 `agents.get(sessionId).status === 'running'`）；客户端还会实时合并 `uiSession.sessionStatus`。
 
 ### POST /workspace-toolkit/meta
 body: `{ "workspaceId": "...", "patch": { "note"?: string, "color"?: string, "model"?: object|null, "pinned"?: boolean } }`
 - 支持批量 `{ "items": [{ "workspaceId", "patch" }, ...] }`。
-- `pinned: true` → host 用 `insertBefore(wsId, 当前第一个非置顶工作区id)` 把该工作区移到所有置顶块末尾/最前（实现要求：**幂等**，重复置顶不改变相对顺序；置顶集合整体在最前，保持置顶顺序）；`pinned: false` → 按 `insertBefore` 移到置顶块之后。
+- `pinned: true` → 把该工作区移到**置顶块最前**（`insertBefore(wsId, 当前第一个置顶工作区id)`；已置顶时重复置顶也会提前，用于调整多个置顶工作区的相对顺序）；`pinned: false` → 移到置顶块之后。
+- 新会话（`agent/created` 的 `startup`）或已有会话收到新用户消息（`session/event` 的 `user/message`，`data.source.kind === 'user'`）时，非置顶工作区自动移到置顶块之后的第一位；置顶块内部顺序不变。
 - 返回最新 snapshot。
 
 ### POST /workspace-toolkit/settings
@@ -265,3 +268,26 @@ reconcile / HMR 生效）；API key 走 `credentials.set`，配置里只留 `api
   `plugin-data/workspace-model-panel.json` → `plugin-data/workspace-toolkit.json`（旧文件保留），
   storage json backend 的旧 unit 名同样会读出并写入新 unit。
   回归测试见 `test/legacy-migration.test.mjs`。
+
+### v3.1.0（置顶再置顶、新会话前置、执行中霓虹扫光）
+
+- **置顶块内可再置顶**：已置顶工作区在右键菜单里显示「置顶到最前」+「取消置顶」；面板里也提供
+  「置顶到最前」。`pinned: true` 对已置顶工作区同样生效，把它移到置顶块最前。
+- **活动前置**：`agent/created` 的 `startup` 来源、以及 `session/event` 的 `user/message`（用户消息）都会把
+  非置顶工作区移到非置顶块最前；旧会话继续发消息也生效。置顶工作区不参与，排序仍通过
+  `workspaceRegistry.insertBefore` 写原生持久化顺序。
+- **执行中霓虹扫光**：客户端新增 `uiSession` 服务依赖（`@deepseek-ai/dsh-client-ui-session`），
+  装饰层订阅 `uiSession.sessionStatus`，任一所属会话 `running` 时给对应 `*_title` 加
+  `::after` 霓虹光带（`@keyframes wtk-neon-sweep`，1.7s 循环）；`prefers-reduced-motion` 下禁用动画。
+  Host 快照同时输出 `running` 作为初始/兜底状态。
+- **测试**：host-contract 新增重复置顶、startup 前置、running 字段；client-render 新增
+  `uiSession` 注入、菜单 `pin-top,unpin,config`、面板按钮与霓虹样式生成/移除断言；全套 **ALL PASSED**。
+
+### v3.2.0（工作区菜单复制路径）
+
+- **新增**：原生工作区气泡菜单追加「复制路径」「复制相对路径」两个条目，复用原生 `workspace.copy` 图标；
+  绝对路径原样写入剪贴板，相对路径取工作区文件夹名（相对其父目录，与原生工作区行/同类插件一致）。
+- **剪贴板**：优先 `navigator.clipboard.writeText`，不可用或被拒绝时退回 `document.execCommand('copy')`；
+  结果通过 `ctx.contextMenus.notify` 提示（`workspace.pathCopied` / `workspace.pathCopyFailed`）。
+- **测试**：client-render 菜单断言更新为 `pin-top,unpin,copyPath,copyRelativePath,config`，
+  新增剪贴板写入与成功提示断言；全套 **ALL PASSED**。

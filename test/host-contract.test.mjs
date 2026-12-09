@@ -88,6 +88,9 @@ const credentials = {
   set: async (ref, value) => { credentialStore.set(ref, value) },
   resolve: async (ref) => (credentialStore.has(ref) ? { value: credentialStore.get(ref) } : undefined),
 }
+const agentStatuses = new Map([['s1', 'idle'], ['s2', 'running']])
+const agents = { get: (id) => (agentStatuses.has(id) ? { status: agentStatuses.get(id) } : undefined) }
+
 
 const ctx = {
   logger: { info() {}, warn(...args) { warnings.push(args) }, error() {} },
@@ -97,6 +100,7 @@ const ctx = {
     if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) }
     if (name === 'workspaceController') return workspaceController
     if (name === 'configEditor') return configEditorState.available ? configEditor : null
+    if (name === 'agents') return agents
     if (name === 'credentials') return credentials
     return null
   },
@@ -184,6 +188,7 @@ assert(base.workspaces.every((workspace) => workspace.model === null), 'workspac
 assert(base.defaultModel.provider === 'deepseek-official', 'snapshot exposes default model')
 assert(base.models.providers.length === 2 && base.models.providers[1].models[0].id === 'acme-large', 'snapshot exposes provider/model catalog')
 assert(base.settings.showSidebarEntry === true, 'sidebar entry shown by default')
+assert(findWs(base, 'ws-a').running === true && findWs(base, 'ws-b').running === false, 'snapshot exposes running state from the agent registry')
 
 // 3. per-workspace token usage -----------------------------------------
 assert(observeCalls.length === 0 && listCalls.length === 0, 'plain snapshot never touches the session store')
@@ -223,6 +228,10 @@ assert(insertBeforeCalls.length === 1 && insertBeforeCalls[0][0] === 'ws-b' && i
 const pinA = await call('/workspace-toolkit/meta', jsonBody({ workspaceId: 'ws-a', patch: { pinned: true } }))
 assert(pinA.json.workspaces.map((workspace) => workspace.workspaceId).join(',') === 'ws-a,ws-b,ws-c', 'second pin lands above the first, keeps pinned block contiguous')
 assert(pinA.json.pinnedOrder.join(',') === 'ws-a,ws-b', 'pinnedOrder exposes the pinned block order')
+
+const rePinB = await call('/workspace-toolkit/meta', jsonBody({ workspaceId: 'ws-b', patch: { pinned: true } }))
+assert(rePinB.json.pinnedOrder.join(',') === 'ws-b,ws-a', 're-pinning an already pinned workspace moves it to the front of the pinned block')
+assert(rePinB.json.workspaces.map((workspace) => workspace.workspaceId).join(',') === 'ws-b,ws-a,ws-c', 're-pin rewrites the native order')
 
 const unpinB = await call('/workspace-toolkit/meta', jsonBody({ workspaceId: 'ws-b', patch: { pinned: false } }))
 assert(unpinB.json.pinnedOrder.join(',') === 'ws-a', 'unpin removes only that workspace from the pinned block')
@@ -279,8 +288,10 @@ const userPicked = await emit('startup', { header: undefined, events: [{ type: '
 assert(userPicked.length === 0, 'explicit user selection is not overridden')
 const withHeader = await emit('startup', { header: { config: { provider: 'x', model: 'y' } } })
 assert(withHeader.length === 0, 'session that already recorded a request header is untouched')
+const newSessionC = await emit('startup', { cwd: '/home/me/proj-c' })
+assert(newSessionC.length === 0 && workspaces.map((workspace) => workspace.id).join(',') === 'ws-a,ws-c,ws-b', 'a new session moves its non-pinned workspace to the front of the non-pinned block')
 const noOverride = await emit('startup', { cwd: '/home/me/proj-b' })
-assert(noOverride.length === 0, 'workspace without override leaves the model alone (default = current model)')
+assert(noOverride.length === 0 && workspaces.map((workspace) => workspace.id).join(',') === 'ws-a,ws-b,ws-c', 'the newest session wins the front of the non-pinned block, pinned block stays first')
 const outside = await emit('startup', { cwd: '/tmp/elsewhere' })
 assert(outside.length === 0, 'session outside any workspace is untouched')
 const subagent = await emit('startup', { cwd: '/home/me/proj-a', origin: 'subagent' })
@@ -290,6 +301,29 @@ assert(child.length === 0, 'child session with parentSession is untouched')
 const noModelApi = { session: { header: { cwd: '/home/me/proj-a' } } }
 await listener({ agent: noModelApi, source: 'startup' })
 assert(true, 'agent without model api does not throw')
+
+const sessionEventHandlers = handlers.filter((handler) => handler.event === 'session/event')
+assert(sessionEventHandlers.length === 1, 'one session/event listener registered')
+const onSessionEvent = sessionEventHandlers[0].fn
+await onSessionEvent(
+  { id: 's-old', header: { cwd: '/home/me/proj-c' } },
+  { type: 'user/message', data: { source: { kind: 'user' } } },
+)
+assert(workspaces.map((workspace) => workspace.id).join(',') === 'ws-a,ws-c,ws-b', 'a new user message in an existing session moves its workspace to the front')
+await onSessionEvent(
+  { id: 's-old', header: { cwd: '/home/me/proj-b' } },
+  { type: 'user/message', data: { source: { kind: 'user' } } },
+)
+assert(workspaces.map((workspace) => workspace.id).join(',') === 'ws-a,ws-b,ws-c', 'the most recent user message wins the front')
+await onSessionEvent(
+  { id: 's-old', header: { cwd: '/home/me/proj-c' } },
+  { type: 'assistant/message', data: { source: { kind: 'user' } } },
+)
+await onSessionEvent(
+  { id: 's-old', header: { cwd: '/home/me/proj-c' } },
+  { type: 'user/message', data: { source: { kind: 'subagent' } } },
+)
+assert(workspaces.map((workspace) => workspace.id).join(',') === 'ws-a,ws-b,ws-c', 'assistant and non-user messages do not reorder workspaces')
 
 // 9. persistence file contents -----------------------------------------
 const raw = JSON.parse(await readFile(PROFILE_DIR + '/plugin-data/workspace-toolkit.json', 'utf8'))

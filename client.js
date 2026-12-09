@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
     var PANEL_ID = 'workspace-toolkit'
     var STYLE_ID = PKG_ID + ':styles'
     var DECO_STYLE_ID = 'workspace-toolkit:decorator'
-    var inject = ['slots', 'locale', 'layout', 'contextMenus']
+    var inject = ['slots', 'locale', 'layout', 'contextMenus', 'uiSession']
     var module = { exports: {} }
     var React = null
     try {
@@ -43,7 +43,10 @@ window.__ModuleLoader__.load({
       'workspace.model': '配置模型…',       'workspace.note': '备注',
       'workspace.color': '标题颜色',       'workspace.colorCustom': '自定义色值（可选）',
       'workspace.pin': '置顶工作区',
-      'workspace.unpin': '取消置顶',       'swatch.blue': '蓝色',
+      'workspace.pinTop': '置顶到最前',
+      'workspace.unpin': '取消置顶',       'workspace.copyPath': '复制路径',
+      'workspace.copyRelativePath': '复制相对路径',       'workspace.pathCopied': '已复制路径',
+      'workspace.pathCopyFailed': '复制路径失败',       'swatch.blue': '蓝色',
       'swatch.green': '绿色',       'swatch.amber': '琥珀色',
       'swatch.red': '红色',       'swatch.violet': '紫色',
       'swatch.cyan': '青色',       'swatch.pink': '粉色',
@@ -103,7 +106,10 @@ window.__ModuleLoader__.load({
       'workspace.model': 'Configure model…',       'workspace.note': 'Note',
       'workspace.color': 'Title color',       'workspace.colorCustom': 'Custom value (optional)',
       'workspace.pin': 'Pin workspace',
-      'workspace.unpin': 'Unpin workspace',       'swatch.blue': 'Blue',
+      'workspace.pinTop': 'Move to top of pinned',
+      'workspace.unpin': 'Unpin workspace',       'workspace.copyPath': 'Copy path',
+      'workspace.copyRelativePath': 'Copy relative path',       'workspace.pathCopied': 'Path copied',
+      'workspace.pathCopyFailed': 'Failed to copy path',       'swatch.blue': 'Blue',
       'swatch.green': 'Green',       'swatch.amber': 'Amber',
       'swatch.red': 'Red',       'swatch.violet': 'Violet',
       'swatch.cyan': 'Cyan',       'swatch.pink': 'Pink',
@@ -241,6 +247,8 @@ window.__ModuleLoader__.load({
       '.wtk-notice{font-size:12px;color:var(--dsw-alias-state-success-primary);}',
       '.wtk-test-line{margin-top:4px;font-size:11px;color:var(--dsw-alias-label-secondary);word-break:break-word;}',
       '.wtk-test-line[data-ok="false"]{color:var(--dsw-alias-state-error-primary);}',
+      '@keyframes wtk-neon-sweep{0%{background-position:190% 0;}100%{background-position:-90% 0;}}',
+      '@media (prefers-reduced-motion:reduce){[class*="_title"]::after{animation:none!important;}}',
     ].join('\n')
 
     // ------------------------------------------------------------ 小工具
@@ -580,6 +588,31 @@ window.__ModuleLoader__.load({
       }
       return false
     }
+    // 工作区标题上的模型标签展示模型显示名（catalog 的 name），找不到再退回模型 ID。
+    function modelDisplayName(model, snapshot) {
+      if (!model || !model.model) return ''
+      var providerId = model.provider
+      var modelId = model.model
+      var find = function (models) {
+        for (var i = 0; i < models.length; i += 1) {
+          if (models[i].id === modelId) return models[i].name || models[i].id
+        }
+        return ''
+      }
+      var providers = (snapshot && snapshot.models && snapshot.models.providers) || []
+      for (var i = 0; i < providers.length; i += 1) {
+        if (providers[i].id !== providerId) continue
+        var hit = find(providers[i].models || [])
+        if (hit) return hit
+      }
+      var custom = (snapshot && snapshot.customProviders && snapshot.customProviders.providers) || []
+      for (var j = 0; j < custom.length; j += 1) {
+        if (custom[j].route !== providerId) continue
+        var customHit = find(custom[j].models || [])
+        if (customHit) return customHit
+      }
+      return modelId
+    }
     function modelOptionNodes(snapshot, t) {
       var providers = (snapshot && snapshot.models && snapshot.models.providers) || []
       var nodes = [
@@ -708,6 +741,13 @@ window.__ModuleLoader__.load({
             h('div', { className: 'wtk-row-sub' }, ws.path || '')),
           h('div', { className: 'wtk-row-actions' },
             h('span', { className: 'wtk-chip', 'data-brand': ws.pinned ? 'true' : undefined }, ws.pinned ? t('pinned') : modeLabel),
+            ws.pinned ? h('button', {
+              type: 'button',
+              className: 'wtk-btn',
+              title: t('workspace.pinTop'),
+              'aria-label': t('workspace.pinTop'),
+              onClick: function () { patchMeta({ pinned: true }) },
+            }, t('workspace.pinTop')) : null,
             h('button', {
               type: 'button',
               className: 'wtk-icon-btn',
@@ -1437,6 +1477,8 @@ window.__ModuleLoader__.load({
       var observer = null
       var observedTarget = null
       var unsubscribe = null
+      var statusUnsubscribe = null
+      var uiSessionRef = null
       var visibilityHandler = null
       var toggling = false
       var reportedMissing = false
@@ -1483,13 +1525,51 @@ window.__ModuleLoader__.load({
         if (d.head) d.head.appendChild(tag)
         return tag
       }
+      function uiSessionService() {
+        if (uiSessionRef) return uiSessionRef
+        try {
+          if (ctx && ctx.uiSession) uiSessionRef = ctx.uiSession
+          else if (ctx && typeof ctx.get === 'function') uiSessionRef = ctx.get('uiSession') || null
+        } catch (error) {
+          uiSessionRef = null
+        }
+        return uiSessionRef
+      }
+      function statusSnapshot() {
+        var service = uiSessionService()
+        var status = service && service.sessionStatus
+        if (!status || typeof status.getSnapshot !== 'function') return null
+        try {
+          return status.getSnapshot()
+        } catch (error) {
+          return null
+        }
+      }
+      function isRunning(workspace, statuses) {
+        if (!workspace) return false
+        if (workspace.running === true) return true
+        var ids = workspace.sessionIds
+        if (!ids || !statuses) return false
+        for (var i = 0; i < ids.length; i += 1) {
+          var entry = typeof statuses.get === 'function' ? statuses.get(ids[i]) : statuses[ids[i]]
+          if (entry && entry.running === true) return true
+        }
+        return false
+      }
       function syncStyleTag(workspaces) {
         var tag = ensureStyleTag()
         var rules = []
+        var statuses = statusSnapshot()
         workspaces.forEach(function (workspace) {
-          if (!workspace || !workspace.color) return
-          if (!isSafeColor(workspace.color)) return
-          rules.push('[data-row-key="workspace:' + cssAttrEscape(workspace.workspaceId) + '"] [class*="_title"]{color:' + workspace.color.trim() + ';}')
+          if (!workspace) return
+          var titleRule = '[data-row-key="workspace:' + cssAttrEscape(workspace.workspaceId) + '"] [class*="_title"]'
+          if (workspace.color && isSafeColor(workspace.color)) {
+            rules.push(titleRule + '{color:' + workspace.color.trim() + ';}')
+          }
+          // 有任务执行中的工作区：标题上叠加一条横向循环扫过的霓虹光带。
+          if (!isRunning(workspace, statuses)) return
+          rules.push(titleRule + '{position:relative;text-shadow:0 0 6px rgba(120,220,255,.55);}')
+          rules.push(titleRule + '::after{content:"";position:absolute;inset:-1px -2px;border-radius:4px;pointer-events:none;background:linear-gradient(100deg,transparent 28%,rgba(80,220,255,.25) 42%,rgba(255,255,255,.95) 50%,rgba(255,110,230,.45) 58%,transparent 72%);background-size:210% 100%;background-repeat:no-repeat;mix-blend-mode:screen;animation:wtk-neon-sweep 1.7s linear infinite;}')
         })
         var text = rules.join('\n')
         if (text === lastStyleText) return
@@ -1577,17 +1657,18 @@ window.__ModuleLoader__.load({
         if (!node.getAttribute('aria-hidden')) node.setAttribute('aria-hidden', 'true')
         if (!qs(node, 'svg')) node.appendChild(pinIcon())
       }
-      function decorateRow(row, workspace) {
+      function decorateRow(row, workspace, snapshot) {
         var projectText = qs(row, PROJECT_TEXT_SELECTOR)
         if (!projectText) return
         var title = qs(projectText, TITLE_SELECTOR)
         if (!title) return
         var noteText = workspace.note ? t('note.paren', { note: workspace.note }) : ''
-        var modelTextValue = workspace.model && workspace.model.model ? truncate(workspace.model.model, 12) : ''
+        var modelLabel = modelDisplayName(workspace.model, snapshot)
+        var modelTextValue = modelLabel ? truncate(modelLabel, 12) : ''
         syncPin(projectText, workspace)
         setSpanText(projectText, 'note', workspace.workspaceId, noteText, workspace.note ? workspace.note : '', '')
         setSpanText(projectText, 'model', workspace.workspaceId, modelTextValue,
-          t('decorator.modelTitle') + ': ' + (workspace.model ? workspace.model.provider + '/' + workspace.model.model : ''), '')
+          t('decorator.modelTitle') + ': ' + modelLabel, '')
       }
       // 展开 / 收起全部的图标：两个**同向** chevron（不要画成上下对称内扣的 ⌃⌄，14px 下会看成叉号 ✕）。
       function toggleIcon(collapsedExists) {
@@ -1668,7 +1749,7 @@ window.__ModuleLoader__.load({
           var workspaceId = rowWorkspaceId(row)
           var workspace = byId[workspaceId]
           if (!workspace) return
-          decorateRow(row, workspace)
+          decorateRow(row, workspace, snapshot)
         })
         var state = collapseState(rows)
         decorateHeaders(state.collapsed > 0)
@@ -1710,6 +1791,11 @@ window.__ModuleLoader__.load({
         if (disposed) return
         scheduleDecorate()
         if (store && typeof store.subscribe === 'function') unsubscribe = store.subscribe(scheduleDecorate)
+        var uiSession = uiSessionService()
+        var sessionStatus = uiSession && uiSession.sessionStatus
+        if (sessionStatus && typeof sessionStatus.subscribe === 'function') {
+          statusUnsubscribe = sessionStatus.subscribe(scheduleDecorate)
+        }
         if (d && typeof d.addEventListener === 'function') {
           visibilityHandler = function () {
             if (!d.visibilityState || d.visibilityState === 'visible') {
@@ -1748,6 +1834,8 @@ window.__ModuleLoader__.load({
         rafHandle = null
         if (unsubscribe) unsubscribe()
         unsubscribe = null
+        if (statusUnsubscribe) statusUnsubscribe()
+        statusUnsubscribe = null
         if (observer) observer.disconnect()
         observer = null
         observedTarget = null
@@ -1785,30 +1873,111 @@ window.__ModuleLoader__.load({
         /* 面板尚未注册时静默降级 */
       }
     }
+    // 菜单里的复制动作：优先 Clipboard API，失败时退回 execCommand（与原生实现一致）。
+    function legacyClipboardWrite(text) {
+      var focused = typeof document !== 'undefined' ? document.activeElement : null
+      try {
+        if (typeof document === 'undefined' || typeof document.execCommand !== 'function') return false
+        var el = document.createElement('textarea')
+        el.value = text
+        el.setAttribute('readonly', '')
+        el.style.position = 'fixed'
+        el.style.left = '-9999px'
+        document.body.appendChild(el)
+        el.select()
+        return document.execCommand('copy')
+      } catch (error) {
+        return false
+      } finally {
+        if (el && el.parentNode) el.parentNode.removeChild(el)
+        if (focused && typeof focused.focus === 'function') focused.focus({ preventScroll: true })
+      }
+    }
+    function writeClipboardText(text) {
+      var nav = typeof navigator !== 'undefined' ? navigator : null
+      if (nav && nav.clipboard && typeof nav.clipboard.writeText === 'function') {
+        return Promise.resolve(nav.clipboard.writeText(text)).then(function () { return true }, function () {
+          return legacyClipboardWrite(text)
+        })
+      }
+      return Promise.resolve(legacyClipboardWrite(text))
+    }
+    // 相对路径与原生工作区行一致：相对其父目录，即路径最后一段（去掉结尾分隔符）。
+    function relativeWorkspacePath(path) {
+      var text = String(path || '')
+      var trimmed = text.replace(/[/\\]+$/, '')
+      var parts = trimmed.split(/[/\\]/)
+      return parts[parts.length - 1] || text
+    }
+    function copyWorkspaceText(ctx, t, text) {
+      return writeClipboardText(text).then(function (ok) {
+        try {
+          if (ctx && ctx.contextMenus && typeof ctx.contextMenus.notify === 'function') {
+            ctx.contextMenus.notify(ok ? t('workspace.pathCopied') : t('workspace.pathCopyFailed'), ok)
+          }
+        } catch (error) {
+          /* 提示失败不影响复制结果 */
+        }
+      })
+    }
     function workspaceMenuActions(ctx, store, backend, t, target) {
       var workspaceId = target && typeof target.workspaceId === 'string' ? target.workspaceId : ''
       if (!workspaceId) return []
       var snapshot = store.get().snapshot
       if (snapshot && snapshot.workspaces && !findWorkspace(snapshot, workspaceId)) return []
       var current = findWorkspace(snapshot, workspaceId) || {}
+      var workspacePath = target && typeof target.path === 'string' ? target.path : ''
+      if (!workspacePath && typeof current.path === 'string') workspacePath = current.path
       var pinned = !!current.pinned
-      return [
-        {
-          id: 'pin',
-          label: pinned ? t('workspace.unpin') : t('workspace.pin'),
-          icon: { key: pinned ? 'workspace.unpin' : 'workspace.pin' },
+      var actions = []
+      if (pinned) {
+        actions.push({
+          id: 'pin-top',
+          label: t('workspace.pinTop'),
+          icon: { key: 'workspace.pin' },
           separatorBefore: true,
-          run: function () { return backend.patchMeta(workspaceId, { pinned: !(findWorkspace(store.get().snapshot, workspaceId) || {}).pinned }) },
+          run: function () { return backend.patchMeta(workspaceId, { pinned: true }) },
           failureLabel: t('action.failedShort'),
-        },
-        {
-          id: 'config',
-          label: t('workspace.config'),
-          icon: { key: 'workspace-toolkit.icon' },
-          run: function () { openPanelField(ctx, workspaceId, '') },
+        })
+        actions.push({
+          id: 'unpin',
+          label: t('workspace.unpin'),
+          icon: { key: 'workspace.unpin' },
+          run: function () { return backend.patchMeta(workspaceId, { pinned: false }) },
           failureLabel: t('action.failedShort'),
-        },
-      ]
+        })
+      } else {
+        actions.push({
+          id: 'pin',
+          label: t('workspace.pin'),
+          icon: { key: 'workspace.pin' },
+          separatorBefore: true,
+          run: function () { return backend.patchMeta(workspaceId, { pinned: true }) },
+          failureLabel: t('action.failedShort'),
+        })
+      }
+      if (workspacePath) {
+        actions.push({
+          id: 'copyPath',
+          label: t('workspace.copyPath'),
+          icon: { key: 'workspace.copy' },
+          run: function () { return copyWorkspaceText(ctx, t, workspacePath) },
+        })
+        actions.push({
+          id: 'copyRelativePath',
+          label: t('workspace.copyRelativePath'),
+          icon: { key: 'workspace.copy' },
+          run: function () { return copyWorkspaceText(ctx, t, relativeWorkspacePath(workspacePath)) },
+        })
+      }
+      actions.push({
+        id: 'config',
+        label: t('workspace.config'),
+        icon: { key: 'workspace-toolkit.icon' },
+        run: function () { openPanelField(ctx, workspaceId, '') },
+        failureLabel: t('action.failedShort'),
+      })
+      return actions
     }
 
     // ------------------------------------------------------------ 槽位组件

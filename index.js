@@ -8,7 +8,8 @@
 //      写入该会话的模型选择；仅对「全新、且尚无任何模型选择」的会话生效，
 //      因此不会覆盖用户手动选择，也不会影响 resume / clear / compact / 子代理。
 //   3. 工作区置顶：通过 workspaceRegistry.insertBefore 改写 Harness 自己的持久化
-//      工作区顺序（原生侧边栏就按这个顺序渲染），不自己模拟排序。
+//      工作区顺序（原生侧边栏就按这个顺序渲染），不自己模拟排序。已置顶工作区再次
+//      置顶时移到置顶块最前；非置顶工作区产生新会话或旧会话收到新用户消息时移到非置顶块最前。
 //   4. 同源路由给 Web 客户端提供快照：
 //        GET  /workspace-toolkit/snapshot[?usage=1]  工作区 + 元数据 + 模型目录（?usage=1 才附带 Token 用量）
 //        POST /workspace-toolkit/meta               修改单个/批量工作区元数据（含置顶）
@@ -16,7 +17,8 @@
 //        POST /workspace-toolkit/client-report      客户端插槽/装饰失败上报
 //        GET  /workspace-toolkit/client-report      读取最近一次上报
 //        GET  /workspace-toolkit/ping               诊断信息
-//   5. 按工作区汇总 Token 用量：读取会话日志的 assistant/message usage，
+//   5. 快照附带工作区 running 状态（有会话正在执行），供客户端做霓虹扫光提示。
+//   6. 按工作区汇总 Token 用量：读取会话日志的 assistant/message usage，
 //      按 workspaceRegistry 的会话归属累加；只在管理界面请求（?usage=1）时计算并缓存结果。
 import { homedir } from 'node:os'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
@@ -481,6 +483,22 @@ function createPinner(ctx, store) {
       const desired = desiredOrder(existingIds, nextPinned)
       return applyOrder(existingIds, desired)
     },
+    /**
+     * 非置顶工作区产生新会话 / 收到新用户消息：把它移到置顶块之后的第一位。
+     * 置顶工作区不受影响（置顶块内部顺序只由用户置顶动作决定）。
+     * @returns 最新注册表顺序
+     */
+    async promoteNonPinned(workspaceId) {
+      const existingIds = ctx.workspaceRegistry.list().map((workspace) => workspace.id)
+      if (!existingIds.includes(workspaceId)) return existingIds
+      const pinnedOrder = pinnedOrderFor(store.global.pinnedOrder, existingIds, store.records)
+      const pinnedSet = new Set(pinnedOrder)
+      if (pinnedSet.has(workspaceId)) return existingIds
+      const rest = existingIds.filter((id) => !pinnedSet.has(id))
+      if (rest[0] === workspaceId) return existingIds
+      const desired = [...pinnedOrder, workspaceId, ...rest.filter((id) => id !== workspaceId)]
+      return applyOrder(existingIds, desired)
+    },
     /** 兜底：确保注册表顺序与 pinnedOrder 一致（插件启动 / 删除工作区后调用）。 */
     async reconcile() {
       const existingIds = ctx.workspaceRegistry.list().map((workspace) => workspace.id)
@@ -513,6 +531,15 @@ export function apply(ctx, config) {
   let lastClientReport = null
   // Token 用量只在管理界面显式请求时计算；其余快照复用上一次结果，避免全量扫会话日志。
   let usageState = { at: null, totals: new Map() }
+
+  /** 宿主的 Agent 注册表：用于判断工作区内是否有会话正在执行。 */
+  function agentRegistry() {
+    try {
+      return ctx.get('agents') || null
+    } catch {
+      return null
+    }
+  }
 
   // 监听工作区表变化（新建/删除/拖拽排序）：新建的工作区会被 prepend，
   // 需要把置顶块重新推回队首，否则用户会觉得「置顶失效了」。
@@ -931,11 +958,20 @@ export function apply(ctx, config) {
     const existingIds = registry.map((workspace) => workspace.id)
     const pinnedOrder = pinnedOrderFor(global.pinnedOrder, existingIds, state.records)
     const workspaces = []
+    const agents = agentRegistry()
     for (const workspace of registry) {
       const meta = workspaceMeta(workspace.id)
       const sessionIds = Array.from(workspace.sessionIds || [])
       // 按 registry 的会话归属累加；同一会话只算一次
       const bucket = EMPTY_USAGE()
+      const running = sessionIds.some((sessionId) => {
+        try {
+          const agent = agents && typeof agents.get === 'function' ? agents.get(sessionId) : null
+          return Boolean(agent && agent.status === 'running')
+        } catch {
+          return false
+        }
+      })
       for (const sessionId of sessionIds) {
         const total = totals.get(sessionId)
         if (!total) continue
@@ -959,6 +995,7 @@ export function apply(ctx, config) {
         note: meta.note,
         color: meta.color,
         model: meta.model,
+        running,
         usage: bucket,
       })
     }
@@ -1160,14 +1197,14 @@ export function apply(ctx, config) {
     handler: route('POST', async (req) => testProvider(await readJsonBody(req))),
   }), 'workspace-toolkit: provider test route')
 
-  // 为新建的 Agent 应用所属工作区的模型覆盖。
   // agent/created 是 serial 事件：所有监听器 await 完成后创建才 resolve，首个请求一定使用这里选定的模型。
+  // 同时负责排序：新建会话（startup）所在的工作区若是非置顶，就提到非置顶块最前。
   ctx.on('agent/created', async (payload) => {
     try {
       const agent = payload && payload.agent
-      if (!agent || !agent.model || !agent.session) return
+      if (!agent || !agent.session) return
       const header = (agent.session.header || {})
-      // 子代理会话继承父会话的模型，不按工作区覆盖。
+      // 子代理会话继承父会话的模型，也不参与工作区排序。
       if (header.origin === 'subagent' || header.parentSession) return
       // 覆写「全新会话」与「恢复的会话」的默认模型：恢复时如果该会话从未自己选过模型
       // （下面会检查 model/selection 事件），说明它一直跟着全局默认走，此时应跟随工作区配置。
@@ -1176,6 +1213,15 @@ export function apply(ctx, config) {
       await store.ensure()
       const workspace = findWorkspaceForCwd(ctx, header.cwd)
       if (!workspace) return
+      // 非置顶工作区只要有新会话，就排到非置顶块最前（已置顶的保持置顶块内部顺序）。
+      if (payload.source === 'startup') {
+        try {
+          await pinner.promoteNonPinned(workspace.id)
+        } catch (error) {
+          log.warn('[workspace-toolkit] failed to promote workspace for new session:', error)
+        }
+      }
+      if (!agent.model) return
       const meta = workspaceMeta(workspace.id)
       if (!meta.model) return
       // agent.model.current() 在没有任何记录时会回退到全局默认模型（恒为真），
@@ -1195,6 +1241,22 @@ export function apply(ctx, config) {
       log.warn('[workspace-toolkit] failed to apply workspace model:', error)
     }
   })
+
+  // 旧会话里发送新消息 / 继续任务时，同样把所属非置顶工作区提到最前。
+  // 只监听用户消息（与原生「会话活动」判定一致），不处理助手消息、工具事件与子代理内部的用户注入。
+  ctx.on('session/event', async (session, event) => {
+    try {
+      if (!session || !event || event.type !== 'user/message') return
+      const source = event.data && event.data.source
+      if (!source || source.kind !== 'user') return
+      const workspace = findWorkspaceForSession(ctx, session)
+      if (!workspace) return
+      await store.ensure()
+      await pinner.promoteNonPinned(workspace.id)
+    } catch (error) {
+      log.warn('[workspace-toolkit] failed to promote workspace for session activity:', error)
+    }
+  })
 }
 
 /** 按会话 cwd 找所属工作区：先精确匹配 path，再用 resolveByPath 兜底。 */
@@ -1211,4 +1273,22 @@ function findWorkspaceForCwd(ctx, cwd) {
     }
   } catch { /* 解析失败按未匹配处理 */ }
   return null
+}
+
+/** 找会话所属工作区：优先用注册表的 sessionIds 归属，再按会话 cwd 兜底。 */
+function findWorkspaceForSession(ctx, session) {
+  const id = session && typeof session.id === 'string' ? session.id : ''
+  if (id) {
+    const direct = ctx.workspaceRegistry.list().find((workspace) => {
+      if (!workspace || !workspace.sessionIds) return false
+      try {
+        return Array.from(workspace.sessionIds).includes(id)
+      } catch {
+        return false
+      }
+    })
+    if (direct) return direct
+  }
+  const header = session && session.header
+  return header ? findWorkspaceForCwd(ctx, header.cwd) : null
 }
