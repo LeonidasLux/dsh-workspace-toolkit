@@ -137,6 +137,17 @@ class FakeElement {
     }
   }
 
+  contains(node) {
+    let current = node
+    while (current) {
+      if (current === this) return true
+      current = current.parentNode
+    }
+    return false
+  }
+
+  getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 } }
+
   querySelector(selector) {
     return this.querySelectorAll(selector)[0] || null
   }
@@ -282,11 +293,16 @@ function scheduleRender(session) {
 function applyProps(el, props) {
   Object.keys(props || {}).forEach((key) => {
     const value = props[key]
-    if (key === 'children' || key === 'key' || key === 'ref') return
+    if (key === 'children' || key === 'key') return
+    if (key === 'ref') {
+      if (value && typeof value === 'object') value.current = el
+      else if (typeof value === 'function') value(el)
+      return
+    }
     if (key === 'style' || key === 'dangerouslySetInnerHTML') return
     if (key === 'className') { el.setAttribute('class', value || ''); return }
     if (key === 'onClick') { el.__onclick = value; return }
-    if (key === 'onChange' || key === 'onBlur' || key === 'onKeyDown' || key === 'onInput') {
+    if (key === 'onChange' || key === 'onBlur' || key === 'onKeyDown' || key === 'onInput' || key === 'onPointerDown' || key === 'onPointerUp') {
       el.__listeners[key] = value
       return
     }
@@ -765,15 +781,24 @@ check('custom color swatch uses the conic style', customSwatch !== null && custo
 customSwatch.click()
 await settle(2)
 let colorPop = panelHost.querySelector('[data-wtk-field="color-pop"]')
-check('custom swatch opens the rgb picker bubble', colorPop !== null && colorPop.querySelectorAll('input[type="range"]').length === 3)
-colorPop.querySelector('input[data-wtk-channel="r"]').__listeners.onChange({ target: { value: '18' } })
+check('custom swatch opens the color picker bubble', colorPop !== null && colorPop.querySelector('[data-wtk-field="color-square"]') !== null && colorPop.querySelectorAll('input[type="range"]').length === 1)
+const colorSquare = colorPop.querySelector('[data-wtk-field="color-square"]')
+colorSquare.__listeners.onPointerDown({ preventDefault() {}, clientX: 50, clientY: 0 })
 await settle(2)
 colorPop = panelHost.querySelector('[data-wtk-field="color-pop"]')
-check('rgb picker preview tracks the sliders', colorPop.textContent.includes('#12b67c'))
+check('color square picks hue and saturation', colorPop.textContent.includes('#00b6b6'))
+const valueSlider = colorPop.querySelector('input[data-wtk-channel="v"]')
+;(doc.__listeners.mousedown || []).slice(-1)[0]({ target: valueSlider })
+await settle(1)
+check('clicking inside the picker keeps it open', panelHost.querySelector('[data-wtk-field="color-pop"]') !== null)
+valueSlider.__listeners.onChange({ target: { value: '50' } })
+await settle(2)
+colorPop = panelHost.querySelector('[data-wtk-field="color-pop"]')
+check('value slider updates the preview', colorPop.textContent.includes('#008080'))
 colorPop.querySelector('button[data-wtk-apply="true"]').click()
 await settle(3)
-check('rgb picker apply posts the hex color', fetchCalls.some((call) => call.url === '/workspace-toolkit/meta' && JSON.parse(call.options.body).patch.color === '#12b67c'))
-check('rgb picker closes after apply', panelHost.querySelector('[data-wtk-field="color-pop"]') === null)
+check('picker apply posts the hex color', fetchCalls.some((call) => call.url === '/workspace-toolkit/meta' && JSON.parse(call.options.body).patch.color === '#008080'))
+check('picker closes after apply', panelHost.querySelector('[data-wtk-field="color-pop"]') === null)
 
 panelHost.querySelector('[data-wtk-ws="ws-a"]').querySelector('button[title="开源项目"]').click()
 await settle(2)
@@ -950,7 +975,8 @@ nativeDoc.body.appendChild(listArea)
 const reportCalls = []
 const decoStore = internals.createStore()
 decoStore.set({ phase: 'ready', error: '', snapshot: SNAPSHOT })
-const decoBackend = { refresh: async () => SNAPSHOT }
+let refreshCount = 0
+const decoBackend = { refresh: async () => { refreshCount += 1; return SNAPSHOT } }
 const decorator = internals.createDecorator(applyCtx, decoStore, decoBackend, t, (label, error) => reportCalls.push(label), nativeDoc)
 
 function spansFor(id) {
@@ -1039,8 +1065,8 @@ check('toggle-all collapses both rows', nativeRows['ws-a'].getAttribute('aria-ex
 
 const liveSnapshot = Object.assign({}, SNAPSHOT, {
   workspaces: [
-    Object.assign({}, SNAPSHOT.workspaces[0], { sessionIds: ['s1'], running: false }),
-    Object.assign({}, SNAPSHOT.workspaces[1], { sessionIds: [], running: false }),
+    Object.assign({}, SNAPSHOT.workspaces[0], { sessionIds: ['s1'], running: false, runningSessionIds: [] }),
+    Object.assign({}, SNAPSHOT.workspaces[1], { sessionIds: [], running: false, runningSessionIds: [] }),
   ],
 })
 decoStore.set({ phase: 'ready', error: '', snapshot: liveSnapshot })
@@ -1054,23 +1080,35 @@ sessionStatuses.delete('s1')
 decorator.decorateNow()
 check('decorator removes neon sweep when the task ends', !nativeDoc.querySelector('style[data-wtk="styles"]').textContent.includes('wtk-neon-sweep'))
 decoStore.set({ phase: 'ready', error: '', snapshot: Object.assign({}, liveSnapshot, {
-  workspaces: [Object.assign({}, liveSnapshot.workspaces[0], { running: true }), liveSnapshot.workspaces[1]],
+  workspaces: [Object.assign({}, liveSnapshot.workspaces[0], { running: true, runningSessionIds: ['s1'] }), liveSnapshot.workspaces[1]],
 }) })
-decorator.decorateNow()
-check('decorator falls back to the snapshot running flag', nativeDoc.querySelector('style[data-wtk="styles"]').textContent.includes('animation:wtk-neon-sweep'))
 sessionStatuses.set('s1', { running: false })
 decorator.decorateNow()
 check('live idle status clears a stale snapshot running flag', !nativeDoc.querySelector('style[data-wtk="styles"]').textContent.includes('wtk-neon-sweep'))
+// 新会话刚开始执行：主机快照已把它标成 running，但客户端会话列表还没收到该会话的实时状态。
+decoStore.set({ phase: 'ready', error: '', snapshot: Object.assign({}, liveSnapshot, {
+  workspaces: [Object.assign({}, liveSnapshot.workspaces[0], { sessionIds: ['s1', 's2'], running: true, runningSessionIds: ['s2'] }), liveSnapshot.workspaces[1]],
+}) })
+decorator.decorateNow()
+check('snapshot per-session running covers a session the live map has not seen yet', nativeDoc.querySelector('style[data-wtk="styles"]').textContent.includes('animation:wtk-neon-sweep'))
+sessionStatuses.set('s2', { running: false })
+decorator.decorateNow()
+check('live idle status of the new session clears the snapshot fallback', !nativeDoc.querySelector('style[data-wtk="styles"]').textContent.includes('wtk-neon-sweep'))
 
 decorator.attach()
+const refreshesBeforeStart = refreshCount
 sessionStatuses.set('s1', { running: true })
 sessionStatusListeners.forEach((listener) => listener())
 await settle(4)
 check('session status subscription repaints the neon sweep', nativeDoc.querySelector('style[data-wtk="styles"]').textContent.includes('animation:wtk-neon-sweep'))
+await new Promise((resolve) => setTimeout(resolve, 260))
+check('session start refreshes the snapshot so a new session maps to its workspace', refreshCount === refreshesBeforeStart + 1)
 sessionStatuses.set('s1', { running: false })
 sessionStatusListeners.forEach((listener) => listener())
 await settle(4)
 check('session status subscription clears the neon sweep at task end', !nativeDoc.querySelector('style[data-wtk="styles"]').textContent.includes('wtk-neon-sweep'))
+await new Promise((resolve) => setTimeout(resolve, 260))
+check('session end refreshes the stale snapshot running flag', refreshCount === refreshesBeforeStart + 2)
 
 
 decorator.dispose()

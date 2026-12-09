@@ -93,7 +93,7 @@ body: `{ "patch": { "showSidebarEntry": boolean } }` → 返回 snapshot。
 ## 4. 客户端实现要求
 ### 4.1 槽位注册（4 处，全部 lazy + 包 try/catch 上报）
 1. `sidebar.footer.action`，id `workspace-toolkit-entry`，order 90，label 走 locale；**仅当 `settings.showSidebarEntry === true` 才渲染**（否则返回 null/不注册；随 snapshot 轮询更新）。图标用内联 SVG（16px，currentColor），点击 `ctx.layout.selectPanel('workspace-toolkit')`。
-2. `settings.section`，id `workspace-toolkit`，order 60，标题「工作区模型与用量」；内含：侧边栏入口开关（写 `/settings`）、每工作区：模型选择（下拉：跟随当前模型 / 各 provider+model / 自定义输入 provider+model）、备注输入、颜色（预设色块行 + 末尾自定义色块：点击弹出气泡 RGB 选择器，确认后写 `#rrggbb`）、置顶开关、Token 用量（input/output/total/cache/reasoning + 会话数）、「打开总览面板」按钮。
+2. `settings.section`，id `workspace-toolkit`，order 60，标题「工作区模型与用量」；内含：侧边栏入口开关（写 `/settings`）、每工作区：模型选择（下拉：跟随当前模型 / 各 provider+model / 自定义输入 provider+model）、备注输入、颜色（预设色块行 + 末尾自定义色块：点击弹出气泡 HSV 取色器——色相×饱和度方盘、右侧实时预览、底部明度滑条；确认后写 `#rrggbb`）、置顶开关、Token 用量（input/output/total/cache/reasoning + 会话数）、「打开总览面板」按钮。
 3. `settings.section.icon`，id `workspace-toolkit`，order 60，自绘 SVG（与 icon.svg 同源）。
 4. `main`（keyed，`key: 'workspace-toolkit'`），总览面板：全部工作区表格（名称/路径/模型/置顶/备注/颜色/会话数/totalTokens，可排序或直接按 registry 顺序）、全局汇总（总 token、按 provider/model 汇总可选）、「全部展开/收起」（调用装饰器方法）、刷新 + 最后更新时间。
 
@@ -325,3 +325,17 @@ reconcile / HMR 生效）；API key 走 `credentials.set`，配置里只留 `api
   面板统一由 `PanelPage` + `createPageComponent(ctx, store, backend, decorator)` 渲染。
 - **测试**：client-render 更新为 2 个注入槽位、面板三标签页、主从选择、模型/备注/图标/颜色/用量、
   供应商 CRUD 与错误态、空态、表头入口位置与点击打开面板；147 checks failed 0。
+
+### v4.0.1（执行中霓虹：新会话开始时也能出现）
+
+- **问题**：`isRunning` 改为「实时状态全覆盖优先」后，只要工作区里任一会话能被 `uiSession.sessionStatus`
+  读到，就不再参考快照的 `running`。新会话刚开始执行时客户端会话列表往往还没收到它的状态，而旧会话
+  的实时状态都是空闲，于是霓虹被判定为不显示（任务结束后霓虹常驻的老问题修好了，新会话开始时的霓虹没了）。
+- **改法**：快照按工作区新增 `runningSessionIds`（逐会话运行标记）。判定规则改为按会话粒度：
+  实时状态已覆盖的会话以实时状态为准（任务结束后立刻熄灭）；实时状态缺失的会话用快照里该会话的标记兜底
+  （新会话开始时正常点亮）。旧快照没有该字段时保持原整体判定。
+- **快照刷新**：装饰层订阅 `uiSession.sessionStatus` 时比较「运行中会话集合」，发生变化（开始/结束执行）
+  就防抖 200ms 刷新一次 `/snapshot`。快照只在启动与窗口重新可见时拉取，新建会话不在旧
+  `sessionIds` 里，不刷新就无法把新会话映射到所属工作区。
+- **测试**：host-contract 新增 `runningSessionIds` 断言；client-render 新增「实时状态缺失时用逐会话快照
+  兜底」「新会话实时空闲后熄灭」「开始/结束执行各触发一次快照刷新」断言。

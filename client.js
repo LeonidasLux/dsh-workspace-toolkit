@@ -394,12 +394,17 @@ window.__ModuleLoader__.load({
       '.wtk-color-field{position:relative;}',
       '.wtk-swatch-custom{border-color:transparent;background:conic-gradient(#e05d5d,#e0a63c,#2fb67c,#3bb4c4,#4f8cff,#a06bf0,#d377b8,#e05d5d);}',
       '.wtk-swatch-custom[data-active="true"]{border-color:var(--dsw-alias-label-primary);}',
-      '.wtk-color-pop{position:absolute;top:calc(100% + 6px);left:0;z-index:30;display:flex;flex-direction:column;gap:8px;width:216px;padding:10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);box-shadow:0 16px 40px rgba(0,0,0,.18);}',
-      '.wtk-color-preview{height:28px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm);}',
-      '.wtk-color-channel{display:flex;align-items:center;gap:6px;}',
-      '.wtk-color-channel input[type="range"]{flex:1 1 auto;min-width:0;accent-color:var(--dsw-alias-brand-primary);}',
-      '.wtk-color-channel-name{flex:0 0 12px;font-size:11px;color:var(--dsw-alias-label-secondary);}',
-      '.wtk-color-channel-value{flex:0 0 28px;text-align:right;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);}',
+      '.wtk-color-pop{position:absolute;top:calc(100% + 6px);left:0;z-index:30;display:flex;flex-direction:column;gap:10px;width:228px;padding:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);box-shadow:0 16px 40px rgba(0,0,0,.18);}',
+      '.wtk-color-body{display:flex;gap:8px;}',
+      '.wtk-color-square{position:relative;flex:1 1 auto;height:132px;border-radius:var(--dsw-radius-sm);cursor:crosshair;touch-action:none;background:linear-gradient(to right,#f00 0%,#ff0 16.66%,#0f0 33.33%,#0ff 50%,#00f 66.66%,#f0f 83.33%,#f00 100%);}',
+      '.wtk-color-square-saturation{position:absolute;inset:0;border-radius:var(--dsw-radius-sm);background:linear-gradient(to bottom,rgba(255,255,255,0),#fff);pointer-events:none;}',
+      '.wtk-color-square-value{position:absolute;inset:0;border-radius:var(--dsw-radius-sm);background:#000;pointer-events:none;}',
+      '.wtk-color-cursor{position:absolute;width:12px;height:12px;margin:-6px 0 0 -6px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.4);pointer-events:none;}',
+      '.wtk-color-preview{flex:0 0 20px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm);}',
+      '.wtk-color-value{width:100%;height:14px;padding:0;border:0;border-radius:999px;appearance:none;-webkit-appearance:none;cursor:pointer;}',
+      '.wtk-color-value::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border:1px solid rgba(0,0,0,.3);border-radius:50%;background:#fff;box-shadow:0 0 0 1px rgba(255,255,255,.7);}',
+      '.wtk-color-value::-moz-range-thumb{width:12px;height:12px;border:1px solid rgba(0,0,0,.3);border-radius:50%;background:#fff;}',
+      '.wtk-color-value:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px;}',
       '.wtk-color-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;}',
       '.wtk-color-hex{flex:1 1 auto;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary);}',
       '.wtk-stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:1px;overflow:hidden;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-border-l1);}',
@@ -937,6 +942,44 @@ window.__ModuleLoader__.load({
     function isPresetColor(value) {
       return COLOR_SWATCHES.indexOf(String(value || '').trim().toLowerCase()) >= 0
     }
+    function rgbToHsv(rgb) {
+      var r = rgb.r / 255
+      var g = rgb.g / 255
+      var b = rgb.b / 255
+      var max = Math.max(r, g, b)
+      var min = Math.min(r, g, b)
+      var delta = max - min
+      var hue = 0
+      if (delta) {
+        if (max === r) hue = 60 * (((g - b) / delta) % 6)
+        else if (max === g) hue = 60 * ((b - r) / delta + 2)
+        else hue = 60 * ((r - g) / delta + 4)
+      }
+      if (hue < 0) hue += 360
+      return { h: hue, s: max ? delta / max : 0, v: max }
+    }
+    function hsvToRgb(hsv) {
+      var hue = (((hsv.h % 360) + 360) % 360) / 60
+      var saturation = hsv.s
+      var value = hsv.v
+      var chroma = value * saturation
+      var x = chroma * (1 - Math.abs((hue % 2) - 1))
+      var m = value - chroma
+      var r = 0
+      var g = 0
+      var b = 0
+      if (hue < 1) { r = chroma; g = x }
+      else if (hue < 2) { r = x; g = chroma }
+      else if (hue < 3) { g = chroma; b = x }
+      else if (hue < 4) { g = x; b = chroma }
+      else if (hue < 5) { r = x; b = chroma }
+      else { r = chroma; b = x }
+      return {
+        r: Math.round((r + m) * 255),
+        g: Math.round((g + m) * 255),
+        b: Math.round((b + m) * 255),
+      }
+    }
 
     // ------------------------------------------------------------ 面板：工作区详情
     function WorkspaceDetail(props) {
@@ -950,9 +993,10 @@ window.__ModuleLoader__.load({
       var pickerPair = React.useState(false)
       var pickerOpen = pickerPair[0]
       var setPickerOpen = pickerPair[1]
-      var rgbPair = React.useState(DEFAULT_RGB)
-      var rgb = rgbPair[0]
-      var setRgb = rgbPair[1]
+      var hsvPair = React.useState(function () { return rgbToHsv(DEFAULT_RGB) })
+      var hsv = hsvPair[0]
+      var setHsv = hsvPair[1]
+      var squareRef = React.useRef(null)
       var popRef = React.useRef(null)
       var customPair = React.useState(function () { return !!(ws.model && !isKnownModel(ws.model, snapshot)) })
       var custom = customPair[0]
@@ -977,8 +1021,9 @@ window.__ModuleLoader__.load({
         if (!pickerOpen) return undefined
         function onPointerDown(event) {
           var target = event && event.target
-          if (!target || typeof target.closest !== 'function') return
-          if (target.closest('[data-wtk-field="color"]')) return
+          var pop = popRef.current
+          if (pop && target && typeof pop.contains === 'function' && pop.contains(target)) return
+          if (target && typeof target.closest === 'function' && target.closest('.wtk-color-field')) return
           setPickerOpen(false)
         }
         document.addEventListener('mousedown', onPointerDown)
@@ -1040,23 +1085,46 @@ window.__ModuleLoader__.load({
       }
       function openColorPicker() {
         if (pickerOpen) { setPickerOpen(false); return }
-        setRgb(parseHexColor(ws.color) || DEFAULT_RGB)
+        setHsv(rgbToHsv(parseHexColor(ws.color) || DEFAULT_RGB))
         setPickerOpen(true)
       }
-      function setColorChannel(channel, value) {
-        var next = Math.max(0, Math.min(255, Math.round(Number(value) || 0)))
-        setRgb(function (previous) {
-          var merged = Object.assign({}, previous)
-          merged[channel] = next
-          return merged
+      function setValueLevel(value) {
+        var next = Math.max(0, Math.min(1, Number(value) / 100 || 0))
+        setHsv(function (previous) {
+          return { h: previous.h, s: previous.s, v: next }
         })
       }
+      function updateSquareFromEvent(event) {
+        var node = squareRef.current
+        if (!node || typeof node.getBoundingClientRect !== 'function' || !event) return
+        var rect = node.getBoundingClientRect()
+        if (!rect || !rect.width || !rect.height) return
+        var x = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+        var y = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height))
+        setHsv(function (previous) {
+          return { h: Math.round(x * 360), s: 1 - y, v: previous.v }
+        })
+      }
+      function startSquareDrag(event) {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault()
+        updateSquareFromEvent(event)
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
+        function onMove(moveEvent) { updateSquareFromEvent(moveEvent) }
+        function onUp() {
+          window.removeEventListener('pointermove', onMove)
+          window.removeEventListener('pointerup', onUp)
+        }
+        window.addEventListener('pointermove', onMove)
+        window.addEventListener('pointerup', onUp)
+      }
       function applyPickerColor() {
-        var next = rgbToHex(rgb)
+        var next = rgbToHex(hsvToRgb(hsv))
         setPickerOpen(false)
         commitColor(next)
       }
       var customColorActive = !!ws.color && !isPresetColor(ws.color)
+      var hexColor = rgbToHex(hsvToRgb(hsv))
+      var hueHex = rgbToHex(hsvToRgb({ h: hsv.h, s: 1, v: 1 }))
       var modeLabel = ws.model
         ? ws.model.provider + '/' + ws.model.model
         : (snapshot.defaultModel ? t('model.followDefault', { model: snapshot.defaultModel.provider + '/' + snapshot.defaultModel.model }) : t('model.followCurrent'))
@@ -1199,23 +1267,35 @@ window.__ModuleLoader__.load({
                 'data-wtk-field': 'color-pop',
                 'aria-label': t('workspace.colorCustom'),
               },
-                h('div', { className: 'wtk-color-preview', style: { backgroundColor: rgbToHex(rgb) } }),
-                ['r', 'g', 'b'].map(function (channel) {
-                  return h('label', { key: channel, className: 'wtk-color-channel' },
-                    h('span', { className: 'wtk-color-channel-name' }, channel.toUpperCase()),
-                    h('input', {
-                      type: 'range',
-                      min: 0,
-                      max: 255,
-                      step: 1,
-                      'data-wtk-channel': channel,
-                      value: rgb[channel],
-                      onChange: function (event) { setColorChannel(channel, event && event.target ? event.target.value : 0) },
-                    }),
-                    h('span', { className: 'wtk-color-channel-value' }, String(rgb[channel])))
+                h('div', { className: 'wtk-color-body' },
+                  h('div', {
+                    className: 'wtk-color-square',
+                    'data-wtk-field': 'color-square',
+                    'aria-label': t('workspace.color'),
+                    ref: squareRef,
+                    onPointerDown: startSquareDrag,
+                  },
+                    h('div', { className: 'wtk-color-square-saturation' }),
+                    h('div', { className: 'wtk-color-square-value', style: { opacity: 1 - hsv.v } }),
+                    h('div', {
+                      className: 'wtk-color-cursor',
+                      style: { left: (hsv.h / 360 * 100) + '%', top: ((1 - hsv.s) * 100) + '%' },
+                    })),
+                  h('div', { className: 'wtk-color-preview', style: { backgroundColor: hexColor } })),
+                h('input', {
+                  type: 'range',
+                  className: 'wtk-color-value',
+                  min: 0,
+                  max: 100,
+                  step: 1,
+                  'data-wtk-channel': 'v',
+                  'aria-label': t('workspace.color'),
+                  value: Math.round(hsv.v * 100),
+                  style: { background: 'linear-gradient(to right,#000,' + hueHex + ')' },
+                  onChange: function (event) { setValueLevel(event && event.target ? event.target.value : 0) },
                 }),
                 h('div', { className: 'wtk-color-actions' },
-                  h('span', { className: 'wtk-color-hex' }, rgbToHex(rgb)),
+                  h('span', { className: 'wtk-color-hex' }, hexColor),
                   h('button', {
                     type: 'button',
                     className: 'wtk-btn',
@@ -1951,6 +2031,8 @@ window.__ModuleLoader__.load({
       var observedTarget = null
       var unsubscribe = null
       var statusUnsubscribe = null
+      var refreshTimer = null
+      var lastRunningKey = null
       var uiSessionRef = null
       var visibilityHandler = null
       var toggling = false
@@ -2018,22 +2100,56 @@ window.__ModuleLoader__.load({
           return null
         }
       }
+      function runningKey() {
+        var statuses = statusSnapshot()
+        if (!statuses) return ''
+        var ids = []
+        var collect = function (entry, id) {
+          if (entry && entry.running === true) ids.push(id)
+        }
+        if (typeof statuses.forEach === 'function') statuses.forEach(collect)
+        else Object.keys(statuses).forEach(function (id) { collect(statuses[id], id) })
+        return ids.sort().join(',')
+      }
+      function scheduleRefresh() {
+        if (refreshTimer !== null || disposed) return
+        refreshTimer = setTimeout(function () {
+          refreshTimer = null
+          if (disposed) return
+          if (backend && typeof backend.refresh === 'function') backend.refresh(false).catch(function () {})
+        }, 200)
+      }
+      // 会话开始/结束运行：快照里的 running 和 sessionIds 都会过期（新建会话不在旧 sessionIds 里，
+      // 结束运行的会话仍带 running:true），刷新一次快照，装饰层才能把实时状态映射到正确的工作区。
+      function onSessionStatus() {
+        var key = runningKey()
+        if (key !== lastRunningKey) {
+          lastRunningKey = key
+          scheduleRefresh()
+        }
+        scheduleDecorate()
+      }
       function isRunning(workspace, statuses) {
         if (!workspace) return false
         var ids = workspace.sessionIds
-        if (ids && statuses) {
-          // 实时状态优先：只要能从 uiSession 读到该工作区任一会话的状态，
-          // 就完全以它为准，避免快照里的 running 在任务结束后仍为 true 而让霓虹常驻。
-          var known = false
-          for (var i = 0; i < ids.length; i += 1) {
-            var entry = typeof statuses.get === 'function' ? statuses.get(ids[i]) : statuses[ids[i]]
-            if (entry === undefined || entry === null) continue
-            known = true
+        if (!ids) return workspace.running === true
+        // 旧快照没有逐会话运行标记时退回整工作区标记（只能整体判定）。
+        var snapshotRunning = Array.isArray(workspace.runningSessionIds) ? workspace.runningSessionIds : null
+        var covered = false
+        for (var i = 0; i < ids.length; i += 1) {
+          var entry = statuses ? (typeof statuses.get === 'function' ? statuses.get(ids[i]) : statuses[ids[i]]) : null
+          // 实时状态已覆盖该会话：以它为准，避免快照里残留的 running 在任务结束后仍让霓虹常驻。
+          if (entry !== undefined && entry !== null) {
+            covered = true
             if (entry.running === true) return true
+            continue
           }
-          if (known) return false
+          // 实时状态还没覆盖（刚新建的会话还没进入客户端会话列表）：
+          // 用快照里该会话自己的运行标记兜底，否则新会话开始时霓虹不会出现。
+          if (snapshotRunning && snapshotRunning.indexOf(ids[i]) !== -1) return true
         }
-        return workspace.running === true
+        if (snapshotRunning) return false
+        return covered ? false : workspace.running === true
       }
       function syncStyleTag(workspaces) {
         var tag = ensureStyleTag()
@@ -2382,8 +2498,9 @@ window.__ModuleLoader__.load({
         if (store && typeof store.subscribe === 'function') unsubscribe = store.subscribe(scheduleDecorate)
         var uiSession = uiSessionService()
         var sessionStatus = uiSession && uiSession.sessionStatus
+        lastRunningKey = runningKey()
         if (sessionStatus && typeof sessionStatus.subscribe === 'function') {
-          statusUnsubscribe = sessionStatus.subscribe(scheduleDecorate)
+          statusUnsubscribe = sessionStatus.subscribe(onSessionStatus)
         }
         if (d && typeof d.addEventListener === 'function') {
           visibilityHandler = function () {
@@ -2414,12 +2531,14 @@ window.__ModuleLoader__.load({
         disposed = true
         if (retryTimer !== null) clearTimeout(retryTimer)
         if (reprobeTimer !== null) clearTimeout(reprobeTimer)
+        clearTimeout(refreshTimer)
         if (rafHandle !== null) {
           if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafHandle)
           else clearTimeout(rafHandle)
         }
         retryTimer = null
         reprobeTimer = null
+        refreshTimer = null
         rafHandle = null
         if (unsubscribe) unsubscribe()
         unsubscribe = null

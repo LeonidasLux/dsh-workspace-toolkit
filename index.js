@@ -974,7 +974,7 @@ export function apply(ctx, config) {
       const sessionIds = Array.from(workspace.sessionIds || [])
       // 按 registry 的会话归属累加；同一会话只算一次
       const bucket = EMPTY_USAGE()
-      const running = sessionIds.some((sessionId) => {
+      const runningSessionIds = sessionIds.filter((sessionId) => {
         try {
           const agent = agents && typeof agents.get === 'function' ? agents.get(sessionId) : null
           return Boolean(agent && agent.status === 'running')
@@ -1006,7 +1006,9 @@ export function apply(ctx, config) {
         color: meta.color,
         icon: meta.icon,
         model: meta.model,
-        running,
+        running: runningSessionIds.length > 0,
+        // 逐会话的运行标记：客户端实时状态还没覆盖到的会话（刚新建）用它兜底。
+        runningSessionIds,
         usage: bucket,
       })
     }

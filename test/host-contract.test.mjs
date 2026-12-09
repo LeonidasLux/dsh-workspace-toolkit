@@ -190,6 +190,7 @@ assert(base.defaultModel.provider === 'deepseek-official', 'snapshot exposes def
 assert(base.models.providers.length === 2 && base.models.providers[1].models[0].id === 'acme-large', 'snapshot exposes provider/model catalog')
 assert(base.settings.showSidebarEntry === true, 'sidebar entry shown by default')
 assert(findWs(base, 'ws-a').running === true && findWs(base, 'ws-b').running === false, 'snapshot exposes running state from the agent registry')
+assert(findWs(base, 'ws-a').runningSessionIds.join(',') === 's2' && findWs(base, 'ws-b').runningSessionIds.length === 0, 'snapshot exposes per-session running ids')
 
 // 3. per-workspace token usage -----------------------------------------
 assert(observeCalls.length === 0 && listCalls.length === 0, 'plain snapshot never touches the session store')
