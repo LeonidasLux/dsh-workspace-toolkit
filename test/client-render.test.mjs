@@ -339,7 +339,7 @@ function renderElement(session, element, parent, path) {
     return
   }
   if (typeof element.type === 'function') {
-    const key = 'c:' + path
+    const key = 'c:' + path + ':' + (element.type.name || 'anonymous')
     let instance = session.instances.get(key)
     if (!instance) {
       instance = { hooks: [], hookIndex: 0, effects: {}, session }
@@ -511,7 +511,7 @@ const t = makeT(zh)
 const SNAPSHOT = {
   ok: true,
   version: 2,
-  settings: { showSidebarEntry: true },
+  settings: { showSidebarEntry: true, autoCollapseDays: 7 },
   workspaces: [
     {
       workspaceId: 'ws-a',
@@ -638,6 +638,7 @@ const cleanups = []
 const menuRegistrations = []
 const sessionStatuses = new Map()
 const sessionStatusListeners = new Set()
+const menuNotices = []
 const sessionStatus = {
   getSnapshot() { return sessionStatuses },
   subscribe(listener) {
@@ -670,6 +671,7 @@ const applyCtx = {
   layout: { selectPanel(id) { panelOpens.push(id) } },
   contextMenus: {
     register(input) { menuRegistrations.push(input); return () => {} },
+    notify(text, ok) { menuNotices.push({ text, ok }) },
   },
   uiSession: { sessionStatus },
 }
@@ -762,6 +764,17 @@ check('panel defaults to the workspaces tab', panelHost.querySelector('[data-wtk
 check('panel fills native main area with its own scroller', panelHost.querySelectorAll('[class*="wtk-root"]').length === 1 && panelHost.querySelectorAll('[class*="wtk-scroll"]').length === 1)
 check('panel renders workspace list', panelHost.querySelectorAll('[data-wtk-pick]').length === 2)
 check('panel selects the first workspace', panelHost.querySelector('[data-wtk-pick="ws-a"]').getAttribute('data-active') === 'true')
+const autoDaysInput = panelHost.querySelector('[data-wtk-auto-days]')
+check('panel renders auto-collapse setting', autoDaysInput !== null && autoDaysInput.getAttribute('value') === '7')
+const autoDaysBefore = fetchCalls.length
+autoDaysInput.__listeners.onChange({ target: { value: '14' } })
+await settle(1)
+panelHost.querySelector('[data-wtk-auto-save]').click()
+await settle(4)
+const autoCollapseCall = fetchCalls.slice(autoDaysBefore).find((call) => call.url === '/workspace-toolkit/settings')
+check('auto-collapse setting posts days', autoCollapseCall !== undefined && autoCollapseCall.body && autoCollapseCall.body.patch.autoCollapseDays === 14)
+check('auto-collapse success uses the shared toast', menuNotices.some((notice) => notice.text === '已保存' && notice.ok === true))
+check('auto-collapse success does not render an inline notice', panelHost.querySelector('[data-wtk-auto-notice="true"]') === null)
 let detailBlock = panelHost.querySelector('[data-wtk-ws="ws-a"]')
 check('detail renders the selected workspace', detailBlock !== null && detailBlock.textContent.includes('主项目') && detailBlock.textContent.includes('/tmp/a'))
 check('detail renders the note input value', detailBlock.querySelector('[data-wtk-field="note"]').getAttribute('value') === '核心')
@@ -864,7 +877,7 @@ providerBlock.querySelector('[data-provider-test="true"]').click()
 await settle(8)
 const testCall = fetchCalls.slice(beforeTest).find((call) => call.url === '/workspace-toolkit/providers/test')
 check('test posts /providers/test with first model', !!testCall && testCall.body.route === 'co-claw' && testCall.body.model === 'co-claw')
-check('test renders detail line', panelHost.textContent.includes('HTTP 200 · 812ms · model=DeepSeek-V4-Flash-0731'))
+check('test renders detail line', panelHost.textContent.includes('812ms · model=DeepSeek-V4-Flash-0731'))
 
 providerBlock = panelHost.querySelector('[data-provider="co-claw"]')
 providerBlock.querySelector('[data-provider-delete="true"]').click()
@@ -1062,6 +1075,45 @@ const expandPaths = toggleButton2.querySelectorAll('path').map((node) => node.ge
 check('toggle-all expand chevrons point the same way', expandPaths.length === 2 && expandPaths.every((d) => d.includes('l3.4-3.4')))
 toggleButton2.click()
 check('toggle-all expands both rows', nativeRows['ws-a'].getAttribute('aria-expanded') === 'true' && nativeRows['ws-b'].getAttribute('aria-expanded') === 'true')
+
+// 自动折叠：超过阈值没有新会话的未置顶工作区从左侧列表隐藏；置顶与执行中的除外。
+const staleAt = new Date(Date.now() - 30 * 86400000).toISOString()
+const staleSnapshot = Object.assign({}, SNAPSHOT, {
+  settings: Object.assign({}, SNAPSHOT.settings, { autoCollapseDays: 7 }),
+  workspaces: [
+    Object.assign({}, SNAPSHOT.workspaces[0], { lastSessionAt: staleAt, running: false, runningSessionIds: [], sessionIds: [] }),
+    Object.assign({}, SNAPSHOT.workspaces[1], { lastSessionAt: staleAt, pinned: false, running: false, runningSessionIds: [], sessionIds: [] }),
+  ],
+})
+const staleStyleText = () => {
+  const tag = nativeDoc.querySelector('style[data-wtk="styles"]')
+  return tag ? tag.textContent : ''
+}
+decoStore.set({ phase: 'ready', error: '', snapshot: staleSnapshot })
+decorator.decorateNow()
+check('auto-collapse hides a stale unpinned workspace row', staleStyleText().includes('[data-row-key="workspace:ws-b"]{display:none;}'))
+check('auto-collapse hides the stale workspace session rows', staleStyleText().includes('> [data-row-key^="session:"]{display:none;}'))
+check('auto-collapse skips a pinned stale workspace', !staleStyleText().includes('[data-row-key="workspace:ws-a"]{display:none;}'))
+const oldToggle = nativeDoc.querySelector('button[data-wtk="old-toggle"]')
+check('old-toggle reports hidden inactive workspaces', oldToggle !== null && oldToggle.textContent === '显示不活跃工作区（1）')
+check('old-toggle sits at the end of the workspace list', oldToggle.parentNode === listArea && listArea.children[listArea.children.length - 1] === oldToggle)
+check('old-toggle is not rendered in the section header', header.querySelector('button[data-wtk="old-toggle"]') === null)
+oldToggle.click()
+decorator.decorateNow()
+check('old-toggle reveals hidden workspaces', !staleStyleText().includes('[data-row-key="workspace:ws-b"]{display:none;}'))
+check('old-toggle switches to the hide label', nativeDoc.querySelector('button[data-wtk="old-toggle"]').textContent === '隐藏不活跃工作区')
+nativeDoc.querySelector('button[data-wtk="old-toggle"]').click()
+decorator.decorateNow()
+check('old-toggle hides the stale workspaces again', staleStyleText().includes('[data-row-key="workspace:ws-b"]{display:none;}'))
+decoStore.set({ phase: 'ready', error: '', snapshot: Object.assign({}, staleSnapshot, {
+  workspaces: [
+    Object.assign({}, staleSnapshot.workspaces[0], { pinned: false, running: true, runningSessionIds: ['s1'], sessionIds: ['s1'] }),
+    staleSnapshot.workspaces[1],
+  ],
+}) })
+decorator.decorateNow()
+check('auto-collapse leaves a running workspace visible', !staleStyleText().includes('[data-row-key="workspace:ws-a"]{display:none;}'))
+check('auto-collapse still hides the idle stale workspace', staleStyleText().includes('[data-row-key="workspace:ws-b"]{display:none;}'))
 
 const liveSnapshot = Object.assign({}, SNAPSHOT, {
   workspaces: [

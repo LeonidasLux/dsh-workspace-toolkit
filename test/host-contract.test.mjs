@@ -30,6 +30,9 @@ const workspaces = [
 
 const observeCalls = []
 const listCalls = []
+const NOW = Date.now()
+const SESSION_S1_AT = NOW - 10 * 86400000
+const SESSION_S2_AT = NOW - 2 * 86400000
 const sessionTotals = {
   s1: { inputTokens: 100, outputTokens: 10, totalTokens: 200, cacheReadTokens: 90, cacheWriteTokens: 0, reasoningTokens: 0 },
   s2: { inputTokens: 300, outputTokens: 30, totalTokens: 400, cacheReadTokens: 70, cacheWriteTokens: 0, reasoningTokens: 0 },
@@ -124,8 +127,8 @@ const ctx = {
     listSessions: async () => {
       listCalls.push(1)
       return [
-        { header: { id: 's1', cwd: '/home/me/proj-a' } },
-        { header: { id: 's2', cwd: '/home/me/proj-a' } },
+        { header: { id: 's1', cwd: '/home/me/proj-a', createdAt: SESSION_S1_AT } },
+        { header: { id: 's2', cwd: '/home/me/proj-a', createdAt: SESSION_S2_AT } },
       ]
     },
     observeSession: async (sessionId) => {
@@ -189,11 +192,15 @@ assert(base.workspaces.every((workspace) => workspace.icon === ''), 'workspace i
 assert(base.defaultModel.provider === 'deepseek-official', 'snapshot exposes default model')
 assert(base.models.providers.length === 2 && base.models.providers[1].models[0].id === 'acme-large', 'snapshot exposes provider/model catalog')
 assert(base.settings.showSidebarEntry === true, 'sidebar entry shown by default')
+assert(base.settings.autoCollapseDays === 7, 'auto-collapse defaults to 7 days')
+assert(findWs(base, 'ws-a').lastSessionAt === new Date(SESSION_S2_AT).toISOString(), 'workspace lastSessionAt uses the newest session createdAt')
+assert(findWs(base, 'ws-b').lastSessionAt === null, 'workspace without sessions and no parseable createdAt has no lastSessionAt')
 assert(findWs(base, 'ws-a').running === true && findWs(base, 'ws-b').running === false, 'snapshot exposes running state from the agent registry')
 assert(findWs(base, 'ws-a').runningSessionIds.join(',') === 's2' && findWs(base, 'ws-b').runningSessionIds.length === 0, 'snapshot exposes per-session running ids')
 
 // 3. per-workspace token usage -----------------------------------------
-assert(observeCalls.length === 0 && listCalls.length === 0, 'plain snapshot never touches the session store')
+assert(observeCalls.length === 0, 'plain snapshot never scans session logs')
+assert(listCalls.length === 1, 'plain snapshot reads the session index for auto-collapse recency')
 assert(findWs(base, 'ws-a').usage.totalTokens === 0 && base.usageAt === null, 'plain snapshot carries no token usage')
 const usageSnap = (await call('/workspace-toolkit/snapshot', getReq('?usage=1'))).json
 const wsAUsage = findWs(usageSnap, 'ws-a').usage
@@ -254,6 +261,16 @@ assert(bulk.json.ok === true && findWs(bulk.json, 'ws-a').note === 'A' && findWs
 await call('/workspace-toolkit/settings', jsonBody({ patch: { showSidebarEntry: false } }))
 assert((await snapshot()).settings.showSidebarEntry === false, 'settings.showSidebarEntry persisted')
 await call('/workspace-toolkit/settings', jsonBody({ patch: { showSidebarEntry: true } }))
+
+await call('/workspace-toolkit/settings', jsonBody({ patch: { autoCollapseDays: 30 } }))
+assert((await snapshot()).settings.autoCollapseDays === 30, 'settings.autoCollapseDays persisted')
+const listCallsBeforeOff = listCalls.length
+await call('/workspace-toolkit/settings', jsonBody({ patch: { autoCollapseDays: 0 } }))
+assert((await snapshot()).settings.autoCollapseDays === 0, 'autoCollapseDays 0 disables auto-collapse')
+assert(listCalls.length === listCallsBeforeOff, 'auto-collapse off skips the session index')
+const badDays = await call('/workspace-toolkit/settings', jsonBody({ patch: { autoCollapseDays: -1 } }))
+assert(badDays.json.ok === false && badDays.json.error === 'invalid autoCollapseDays', 'invalid autoCollapseDays rejected')
+await call('/workspace-toolkit/settings', jsonBody({ patch: { autoCollapseDays: 7 } }))
 
 const ping = await call('/workspace-toolkit/ping', getReq())
 assert(ping.json.ok === true && ping.json.workspaceCount === 3 && ping.json.metaCount >= 1, 'GET /ping diagnostics ok')
@@ -341,6 +358,7 @@ assert(raw.workspaces['ws-a'].note === 'A', 'note stored on disk')
 assert(raw.workspaces['ws-a'].icon === 'github', 'icon stored on disk')
 assert(Array.isArray(raw.global.pinnedOrder) && raw.global.pinnedOrder.join(',') === 'ws-a', 'pinnedOrder stored on disk')
 assert(raw.global.settings.showSidebarEntry === true, 'global settings stored on disk')
+assert(raw.global.settings.autoCollapseDays === 7, 'auto-collapse setting stored on disk')
 
 // 10. usage cache survives repeated snapshots --------------------------
 const observeBefore = observeCalls.length
@@ -398,6 +416,17 @@ assert(savedConfig.apiKeyEnv === 'ACME_CUSTOM_API_KEY', 'derived apiKeyEnv recor
 assert(savedConfig.headers['X-Team'] === 'aics' && savedConfig.headers['bad header'] === undefined && savedConfig.headers['X-Empty'] === undefined, 'headers whitelisted and sanitized')
 assert(JSON.stringify(savedConfig.models[0].input) === JSON.stringify(['text', 'image']), 'model input types filtered to text/image')
 assert(!JSON.stringify(savedConfig).includes('sk-acme-written'), 'plain api key never written into provider config')
+
+// 模型级字段不在表单白名单里（headersProfile/compat），保存时必须按 id 原样保留
+piAiConfig.providers['acme-custom'].models[0].headersProfile = 'xingxiaozhu'
+piAiConfig.providers['acme-custom'].models[0].compat = { chatTemplateKwargs: {} }
+await call('/workspace-toolkit/providers', jsonBody({
+  route: 'acme-custom',
+  patch: { models: [{ id: 'acme-chat', name: 'ACME Chat', maxTokens: 4096, input: ['text'] }] },
+}))
+assert(piAiConfig.providers['acme-custom'].models[0].headersProfile === 'xingxiaozhu', 'model-level headersProfile survives a form save')
+assert(piAiConfig.providers['acme-custom'].models[0].compat && piAiConfig.providers['acme-custom'].models[0].compat.chatTemplateKwargs, 'model-level compat survives a form save')
+assert(piAiConfig.providers['acme-custom'].models[0].maxTokens === 4096, 'form fields still update alongside preserved ones')
 const afterSave = saveProviderRes.json.customProviders.providers.find((provider) => provider.route === 'acme-custom')
 assert(Boolean(afterSave) && afterSave.keyConfigured === true, 'saved provider returned by the route with key state')
 
@@ -407,24 +436,44 @@ const badApi = await call('/workspace-toolkit/providers', jsonBody({ route: 'acm
 assert(badApi.json.ok === true, 'unsupported api/baseURL values silently dropped instead of failing')
 assert(piAiConfig.providers['acme-2'].api === undefined && piAiConfig.providers['acme-2'].baseURL === undefined, 'dropped values are not written')
 
-const originalFetch = globalThis.fetch
-globalThis.fetch = async (url, options) => ({
-  ok: true,
-  status: 200,
-  async text() { return JSON.stringify({ model: 'DeepSeek-V4-Flash-0731', choices: [] }) },
-  __url: url,
-  __headers: options.headers,
+// 连通性测试走 ctx.llm.prepareCall + stream（会话同一条链路），这里用最小假实现
+let lastStreamOptions = null
+let nextFinish = { kind: 'stop' }
+let nextStreamError = null
+ctx.llm.prepareCall = async (config) => ({
+  config,
+  stream: (options) => {
+    lastStreamOptions = options
+    if (nextStreamError !== null) throw nextStreamError
+    return (async function* () {
+      yield { type: 'text-delta', index: 0, text: 'pong' }
+      yield { type: 'finish', reason: nextFinish }
+    })()
+  },
 })
 const testOk = await call('/workspace-toolkit/providers/test', jsonBody({ route: 'acme-custom' }))
-assert(testOk.json.ok === true && testOk.json.status === 200, 'provider test reports HTTP 200')
-assert(String(testOk.json.detail).includes('DeepSeek-V4-Flash-0731'), 'provider test surfaces the upstream model name')
-assert(testOk.json.url === 'https://acme.example.com/v1/chat/completions', 'provider test posts to /chat/completions')
-globalThis.fetch = async () => { throw new Error('ECONNREFUSED 10.0.0.1:443') }
+assert(testOk.json.ok === true && String(testOk.json.detail).includes('model=acme-chat'), 'provider test reports a successful model call')
+assert(lastStreamOptions.provider === 'acme-custom' && lastStreamOptions.model === 'acme-chat', 'provider test dispatches through the llm service with the tested route/model')
+assert(JSON.stringify(lastStreamOptions.messages) === JSON.stringify([{ role: 'user', content: [{ type: 'text', text: 'ping' }] }]), 'provider test sends one minimal ping message')
+
+nextFinish = { kind: 'error', failure: { code: 'HTTP_404', message: 'upstream returned 404' } }
 const testFail = await call('/workspace-toolkit/providers/test', jsonBody({ route: 'acme-custom' }))
-assert(testFail.json.ok === false && String(testFail.json.error).startsWith('network-error:'), 'provider test reports transport errors')
+assert(testFail.json.ok === false && String(testFail.json.detail).includes('HTTP_404') && String(testFail.json.detail).includes('404'), 'provider test surfaces the upstream failure')
+
+nextStreamError = new Error('ECONNREFUSED 10.0.0.1:443')
+const testStreamError = await call('/workspace-toolkit/providers/test', jsonBody({ route: 'acme-custom' }))
+assert(testStreamError.json.ok === false && String(testStreamError.json.error).includes('ECONNREFUSED'), 'provider test reports stream errors')
+
+nextStreamError = null
+nextFinish = { kind: 'stop' }
+const prepareOriginal = ctx.llm.prepareCall
+ctx.llm.prepareCall = async () => { throw new Error('no adapter registered for provider "acme-custom"') }
+const testPrepareError = await call('/workspace-toolkit/providers/test', jsonBody({ route: 'acme-custom' }))
+assert(testPrepareError.json.ok === false && String(testPrepareError.json.error).includes('no adapter registered'), 'provider test reports preparation failures')
+ctx.llm.prepareCall = prepareOriginal
+
 const testUnknown = await call('/workspace-toolkit/providers/test', jsonBody({ route: 'nope' }))
 assert(testUnknown.json.ok === false && testUnknown.json.error === 'unknown-route', 'provider test rejects unknown routes')
-globalThis.fetch = originalFetch
 
 const removeRes = await call('/workspace-toolkit/providers', jsonBody({ route: 'acme-custom', patch: { delete: true } }))
 assert(removeRes.json.ok === true && removeRes.json.removed === true, 'POST /providers deletes with delete:true')

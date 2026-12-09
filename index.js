@@ -53,6 +53,8 @@ const HEADER_NAME_PATTERN = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/
 const DEFAULT_SETTINGS = {
   // 左侧边栏是否显示本插件入口
   showSidebarEntry: true,
+  // 超过该天数没有新会话的工作区自动收起（0 = 关闭；置顶工作区始终不自动收起）
+  autoCollapseDays: 7,
 }
 
 const DEFAULT_GLOBAL = () => ({
@@ -119,6 +121,23 @@ function sanitizeNote(value) {
   return value.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 120)
 }
 
+/** 自动折叠阈值：0 = 关闭，范围 0..3650 天；非法值返回 null。 */
+function sanitizeAutoCollapseDays(value) {
+  const days = typeof value === 'number' ? value : Number(String(value ?? '').trim())
+  if (!Number.isFinite(days) || days < 0) return null
+  return Math.min(3650, Math.floor(days))
+}
+
+function epochOf(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (value instanceof Date) return value.getTime()
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value)
+    return Number.isNaN(parsed) ? 0 : parsed
+  }
+  return 0
+}
+
 function sanitizePatch(patch) {
   const out = {}
   if (!patch || typeof patch !== 'object') return out
@@ -179,6 +198,8 @@ function createStore(ctx) {
     const global = { ...DEFAULT_GLOBAL(), ...(value && typeof value === 'object' ? value : {}) }
     global.settings = { ...DEFAULT_SETTINGS, ...(global.settings && typeof global.settings === 'object' ? global.settings : {}) }
     global.settings.showSidebarEntry = global.settings.showSidebarEntry !== false
+    const autoCollapseDays = sanitizeAutoCollapseDays(global.settings.autoCollapseDays)
+    global.settings.autoCollapseDays = autoCollapseDays === null ? DEFAULT_SETTINGS.autoCollapseDays : autoCollapseDays
     global.pinnedOrder = Array.isArray(global.pinnedOrder)
       ? global.pinnedOrder.filter((id) => typeof id === 'string' && id.length > 0)
       : []
@@ -714,7 +735,7 @@ export function apply(ctx, config) {
     return patch
   }
 
-  function configEditorEntry() {
+  function configEditorEntry(entryId, nameHint) {
     const editor = ctx.get('configEditor')
     if (!editor || typeof editor.entries !== 'function') return { editor: null, entry: null }
     try {
@@ -724,8 +745,8 @@ export function apply(ctx, config) {
       // 为了兼容简单 mock 也接受扁平 { id, name }。
       const idOf = (item) => (item && item.options && typeof item.options.id === 'string' ? item.options.id : (item && typeof item.id === 'string' ? item.id : ''))
       const nameOf = (item) => (item && item.options && typeof item.options.name === 'string' ? item.options.name : (item && typeof item.name === 'string' ? item.name : ''))
-      const entry = list.find((item) => idOf(item) === PI_AI_ENTRY_ID)
-        || list.find((item) => nameOf(item).includes('llm-pi-ai'))
+      const entry = list.find((item) => idOf(item) === entryId)
+        || list.find((item) => nameOf(item).includes(nameHint))
         || null
       return { editor, entry }
     } catch (error) {
@@ -735,7 +756,7 @@ export function apply(ctx, config) {
   }
 
   async function readProviderConfig() {
-    const { editor, entry } = configEditorEntry()
+    const { editor, entry } = configEditorEntry(PI_AI_ENTRY_ID, 'llm-pi-ai')
     if (!editor || !entry) return { available: false, providers: {} }
     try {
       const rows = await Promise.resolve(editor.configuration())
@@ -820,7 +841,7 @@ export function apply(ctx, config) {
   }
 
   async function saveProvider(body) {
-    const { editor, entry } = configEditorEntry()
+    const { editor, entry } = configEditorEntry(PI_AI_ENTRY_ID, 'llm-pi-ai')
     if (!editor || !entry || typeof editor.edit !== 'function') {
       return { ok: false, error: 'config-editor-unavailable' }
     }
@@ -855,7 +876,18 @@ export function apply(ctx, config) {
         if (remove) {
           delete providers[route]
         } else {
-          providers[route] = { ...(providers[route] && typeof providers[route] === 'object' ? providers[route] : {}), ...next }
+          const previous = providers[route] && typeof providers[route] === 'object' ? providers[route] : {}
+          const merged = { ...previous, ...next }
+          // 表单只编辑白名单字段；按模型 id 保留 headersProfile / compat 等模型级配置，
+          // 否则界面上保存一次就会把这些字段从 pi-ai 配置里抹掉，连带改掉会话请求行为。
+          if (Array.isArray(next.models)) {
+            const earlier = Array.isArray(previous.models) ? previous.models : []
+            merged.models = next.models.map((model) => {
+              const hit = earlier.find((item) => item && typeof item.id === 'string' && item.id.trim() === model.id)
+              return hit ? { ...hit, ...model } : model
+            })
+          }
+          providers[route] = merged
         }
         return { ...base, providers }
       }))
@@ -870,6 +902,15 @@ export function apply(ctx, config) {
     return { ok: true, route, removed: remove }
   }
 
+  /**
+   * 连通性测试走 Harness 自己的 LLM 服务，而不是插件手工拼 HTTP。
+   *
+   * 手工拼请求永远追不上会话：`headersProfile` 由 dsh-custom-headers 在分发时
+   * 临时挂到模型描述符上（`adapter.current()` 在分发之外看不到），凭据走
+   * credentials 服务，模型还要过 pi-ai 的目录校验。这里用 `prepareCall` +
+   * `stream` 发一次最小请求，和会话完全同一条链路，因此结论就是「这个模型在
+   * 会话里能不能用」。失败时 gateway 的状态码与报文都在 `failure.message` 里。
+   */
   async function testProvider(body) {
     const route = sanitizeRoute(body && body.route)
     if (!route) return { ok: false, error: 'invalid-route' }
@@ -877,54 +918,52 @@ export function apply(ctx, config) {
     if (!available) return { ok: false, error: 'config-editor-unavailable' }
     const config = providers[route]
     if (!config || typeof config !== 'object') return { ok: false, error: 'unknown-route' }
-    const api = typeof config.api === 'string' ? config.api : 'openai-completions'
     const baseURL = typeof config.baseURL === 'string' ? config.baseURL.replace(/\/+$/, '') : ''
     if (!baseURL) return { ok: false, error: 'baseURL-missing' }
     const models = normalizeModels(config.models)
     const model = (body && typeof body.model === 'string' && body.model.trim()) || (models[0] && models[0].id) || route
-    const ref = (typeof config.apiKeyEnv === 'string' && config.apiKeyEnv.trim()) || deriveApiKeyEnv(route)
-    const apiKey = await resolveApiKey(ref)
-    const headers = { 'content-type': 'application/json', ...sanitizeHeaders(config.headers) }
-    if (api === 'anthropic-messages') {
-      headers['anthropic-version'] = headers['anthropic-version'] || '2023-06-01'
-      if (apiKey) headers['x-api-key'] = apiKey
-    } else if (apiKey) {
-      headers.authorization = 'Bearer ' + apiKey
-    }
-    const url = api === 'anthropic-messages' ? baseURL + '/messages' : baseURL + '/chat/completions'
-    const payload = api === 'anthropic-messages'
-      ? { model, max_tokens: 16, messages: [{ role: 'user', content: 'ping' }] }
-      : { model, max_tokens: 16, stream: false, messages: [{ role: 'user', content: 'ping' }] }
+    const llm = ctx.llm
+    if (!llm || typeof llm.prepareCall !== 'function') return { ok: false, route, error: 'llm-unavailable' }
+
     const startedAt = Date.now()
-    let response
+    const deadline = AbortSignal.timeout(PROVIDER_TEST_TIMEOUT_MS)
+    let call
     try {
-      response = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(PROVIDER_TEST_TIMEOUT_MS),
-      })
+      call = await llm.prepareCall({ provider: route, model, maxTokens: 16 }, deadline)
     } catch (error) {
       const message = String((error && error.message) || error)
-      log.warn('[workspace-toolkit] provider test transport failed:', { route, url, message })
-      return { ok: false, route, url, latencyMs: Date.now() - startedAt, error: 'network-error: ' + message }
+      log.warn('[workspace-toolkit] provider test prepare failed:', { route, model, message })
+      return { ok: false, route, latencyMs: Date.now() - startedAt, error: message }
+    }
+
+    const messages = [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }]
+    let finish
+    try {
+      for await (const chunk of call.stream({ ...call.config, messages, signal: deadline })) {
+        if (chunk && chunk.type === 'finish') {
+          finish = chunk.reason
+          break
+        }
+      }
+    } catch (error) {
+      const message = String((error && error.message) || error)
+      log.warn('[workspace-toolkit] provider test stream failed:', { route, model, message })
+      return { ok: false, route, latencyMs: Date.now() - startedAt, error: message }
     }
     const latencyMs = Date.now() - startedAt
-    let text = ''
-    try {
-      text = (await response.text()).slice(0, 2000)
-    } catch {
-      text = ''
+    if (!finish) {
+      log.warn('[workspace-toolkit] provider test stream ended without a finish chunk:', { route, model, latencyMs })
+      return { ok: false, route, latencyMs, error: 'stream-ended-without-finish' }
     }
-    let detail = text
-    try {
-      const parsed = JSON.parse(text)
-      detail = parsed && (parsed.error && (parsed.error.message || parsed.error.code)) ? String(parsed.error.message || parsed.error.code) : (parsed && parsed.model ? 'model=' + parsed.model : JSON.stringify(parsed).slice(0, 400))
-    } catch {
-      detail = text.slice(0, 400)
+    if (finish.kind === 'error' || finish.kind === 'aborted') {
+      const failure = finish.failure || {}
+      const detail = [failure.code, failure.message].filter(Boolean).join(': ') || finish.kind
+      log.info('[workspace-toolkit] provider test:', { route, model, ok: false, latencyMs, detail })
+      return { ok: false, route, latencyMs, detail }
     }
-    log.info('[workspace-toolkit] provider test:', { route, url, status: response.status, ok: response.ok, latencyMs })
-    return { ok: response.ok, route, url, status: response.status, latencyMs, detail }
+    const detail = 'model=' + model + ' · ' + finish.kind
+    log.info('[workspace-toolkit] provider test:', { route, model, ok: true, latencyMs, detail })
+    return { ok: true, route, latencyMs, detail }
   }
 
   function workspaceMeta(workspaceId) {
@@ -941,17 +980,43 @@ export function apply(ctx, config) {
     }
   }
 
+  function newestSessionAt(sessionIds, sessionCreatedAt, workspace, sessionIndexRead) {
+    if (!sessionIndexRead) return null
+    let newest = 0
+    for (const sessionId of sessionIds) {
+      const at = sessionCreatedAt.get(sessionId) || 0
+      if (at > newest) newest = at
+    }
+    // 会话索引可用、但该工作区从没建过会话：用工作区创建时间兜底。
+    if (!newest) newest = epochOf(workspace.createdAt)
+    return newest ? new Date(newest).toISOString() : null
+  }
+
   async function buildSnapshot(withUsage) {
     const state = await store.ensure()
     const global = state.global
-    if (withUsage) {
-      let records = []
+    const autoCollapseDays = Number(global.settings.autoCollapseDays) || 0
+    let sessionRecords = []
+    const sessionCreatedAt = new Map()
+    let sessionIndexRead = false
+    // 自动折叠需要“最近一次新会话时间”；关闭时不额外读会话索引。
+    if (withUsage || autoCollapseDays > 0) {
       try {
-        records = await ctx.sessionQuery.listSessions()
+        sessionRecords = await ctx.sessionQuery.listSessions()
+        sessionIndexRead = true
       } catch (error) {
         log.warn('[workspace-toolkit] listSessions failed:', error)
       }
-      usageState = { at: new Date().toISOString(), totals: await usage.collect(Array.isArray(records) ? records : []) }
+      if (!Array.isArray(sessionRecords)) sessionRecords = []
+      for (const record of sessionRecords) {
+        const header = record && record.header
+        if (!header || !header.id) continue
+        const at = epochOf(header.createdAt)
+        if (at) sessionCreatedAt.set(header.id, at)
+      }
+    }
+    if (withUsage) {
+      usageState = { at: new Date().toISOString(), totals: await usage.collect(sessionRecords) }
     }
     const totals = usageState.totals
     const catalog = await modelCatalog()
@@ -1001,6 +1066,7 @@ export function apply(ctx, config) {
         updatedAt: workspace.updatedAt,
         sessionIds,
         sessionCount: sessionIds.length,
+        lastSessionAt: newestSessionAt(sessionIds, sessionCreatedAt, workspace, sessionIndexRead),
         pinned: pinnedOrder.includes(workspace.id) || meta.pinned,
         note: meta.note,
         color: meta.color,
@@ -1075,6 +1141,11 @@ export function apply(ctx, config) {
     const state = await store.ensure()
     const settings = { ...state.global.settings }
     if ('showSidebarEntry' in patch) settings.showSidebarEntry = patch.showSidebarEntry !== false
+    if ('autoCollapseDays' in patch) {
+      const days = sanitizeAutoCollapseDays(patch.autoCollapseDays)
+      if (days === null) return { ok: false, error: 'invalid autoCollapseDays' }
+      settings.autoCollapseDays = days
+    }
     await store.setGlobal({ ...state.global, settings })
     return { ok: true }
   }

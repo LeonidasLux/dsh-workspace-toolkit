@@ -37,12 +37,12 @@
 所有路由同源，前缀 `/workspace-toolkit`（沿用旧实现，`ctx.webServer.register({kind:'exact', path, handler})`）。
 
 ### GET /workspace-toolkit/snapshot[?usage=1]
-不带参数只返回工作区元数据（不扫会话日志，`usage` 全零、`usageAt` 为 `null`）；带 `?usage=1` 才统计一次 Token 用量并缓存，后续不带参数的快照复用该缓存。
+不带参数只返回工作区元数据（不扫会话日志，`usage` 全零、`usageAt` 为 `null`）；`settings.autoCollapseDays > 0` 时额外读取会话索引（只取 `header.createdAt`）计算 `lastSessionAt`；带 `?usage=1` 才统计一次 Token 用量并缓存，后续不带参数的快照复用该缓存。
 ```json
 {
   "ok": true,
   "version": 2,
-  "settings": { "showSidebarEntry": true },
+  "settings": { "showSidebarEntry": true, "autoCollapseDays": 7 },
   "workspaces": [
     {
       "workspaceId": "ws_...",
@@ -55,7 +55,8 @@
       "running": false,
       "model": { "provider": "deepseek-official", "model": "deepseek-flash", "reasoningEffort": "..." },
       "usage": { "inputTokens": 0, "outputTokens": 0, "totalTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0, "reasoningTokens": 0, "sessions": 0 },
-      "sessionCount": 0
+      "sessionCount": 0,
+      "lastSessionAt": "ISO|null"
     }
   ],
   "models": { "providers": [ { "id": "...", "name": "...", "models": [ { "id": "...", "name": "...", "description": "" } ] } ] },
@@ -68,6 +69,7 @@
 - `color` 为空串表示默认色；非空为 CSS 颜色字符串（`#rgb`/`rgb()`/`hsl()` 或主题 token 名，host 侧做白名单校验，只允许 `#hex`、`rgb()/rgba()/hsl()/hsla()`、`var(--dsw-*)`）。
 - `icon` 为空串表示不显示图标；非空只允许内置键 `github | gerrit | gitlab | dsh | open-source | company`，未知键按空串处理。图标几何定义在 `client.js`，`icons/<key>.svg` 由同一份定义生成（client-render 测试校验两边一致）。
 - `running` 表示该工作区是否有会话正在执行（host 读取 `agents.get(sessionId).status === 'running'`）；客户端还会实时合并 `uiSession.sessionStatus`。
+- `lastSessionAt` = 该工作区所有会话中最新的 `header.createdAt`（无会话时退回工作区 `createdAt`），ISO 字符串或 `null`；客户端据此把超过 `settings.autoCollapseDays` 天没有新会话的**未置顶**工作区视为不活跃并从左侧列表折叠隐藏（连同其会话行），并在工作区列表末尾提供「显示/隐藏不活跃工作区」按钮。
 
 ### POST /workspace-toolkit/meta
 body: `{ "workspaceId": "...", "patch": { "note"?: string, "color"?: string, "icon"?: string, "model"?: object|null, "pinned"?: boolean } }`
@@ -77,7 +79,7 @@ body: `{ "workspaceId": "...", "patch": { "note"?: string, "color"?: string, "ic
 - 返回最新 snapshot。
 
 ### POST /workspace-toolkit/settings
-body: `{ "patch": { "showSidebarEntry": boolean } }` → 返回 snapshot。
+body: `{ "patch": { "showSidebarEntry"?: boolean, "autoCollapseDays"?: number } }` → 返回 snapshot。`autoCollapseDays` 取值 0..3650，`0` 表示关闭；非法值返回 `{ ok:false, error:"invalid autoCollapseDays" }`。客户端「工作区」页顶部提供该配置，保存成功后通过 `ctx.contextMenus.notify` 触发页面顶部 toast；自动折叠只作用于**未置顶**且**未在执行任务**的不活跃工作区，按 CSS 规则隐藏工作区行及其会话行，不改写原生展开状态；工作区列表末尾的「显示/隐藏不活跃工作区」按钮可临时显示/重新隐藏不活跃工作区。
 
 ### GET /workspace-toolkit/client-report  → `{ ok, report }`（客户端注册/装饰失败上报，用于无浏览器时诊断）
 ### POST /workspace-toolkit/client-report → body `{ applied: boolean, errors: [{label, message}], href, at }`，只保留最近 1 条
@@ -221,10 +223,15 @@ reconcile / HMR 生效）；API key 走 `credentials.set`，配置里只留 `api
   `inherited.providers` + `override.providers`；`providerView()` 对外只暴露
   `route/displayName/api/baseURL/headers/models/apiKeyEnv/apiKeyEnvExplicit/keyConfigured`，**永不返回密钥值**。
 - `saveProvider(body)`：校验 route → 有 `apiKey` 先 `credentials.set(apiKeyEnv, key)` → `editor.edit(entry, …)`
-  合并该 route（`delete:true` 时删除）→ 清模型目录缓存。
-- `testProvider(body)`：按 `api` 选 `/chat/completions` 或 `/messages`，带 provider.headers 与凭据，
-  `max_tokens: 16`，`AbortSignal.timeout(20000)`，返回 `{ok, route, url, status, latencyMs, detail}`
-  或 `{ok:false, error:'network-error: …'}`。
+  合并该 route（`delete:true` 时删除）；`models` 按模型 id 与旧配置合并，表单没有的模型级字段
+  （`headersProfile`、`compat` 等）原样保留 → 清模型目录缓存。
+- `testProvider(body)`：走 Harness 自己的 `ctx.llm.prepareCall({provider, model, maxTokens: 16})` +
+  `call.stream({...call.config, messages:[user 'ping'], signal})`，`AbortSignal.timeout(20000)`，
+  与会话同一条链路（含 `headersProfile` 注入、凭据解析、模型目录校验），
+  返回 `{ok, route, latencyMs, detail}` 或 `{ok:false, error}`。
+  成功 `detail = 'model=<id> · <finish.kind>'`；终止 `error`/`aborted` 时
+  `detail = '<failure.code>: <failure.message>'`（gateway 状态码与报文在这里）；
+  准备或流本身抛错（无适配器、传输失败）时给出 `error`。
 - 快照新增 `customProviders`（服务缺失时 `{available:false, entryId:'llm-pi-ai', providers:[]}`）。
 - 路由：`GET /providers`（列表）、`POST /providers`（保存/删除）、`POST /providers/test`（连通性）；
   `/providers` 只注册**一条** exact 路由并按 `req.method` 分派（同一 path 注册两个 handler 会互相遮蔽）。

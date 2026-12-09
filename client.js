@@ -55,6 +55,14 @@ window.__ModuleLoader__.load({
       'panel.hint.model': '只对之后新建或恢复、且未自选模型的会话生效，不修改已有会话。',
       'panel.hint.custom': '用于未出现在模型目录里的厂商或模型。',
       'panel.hint.appearance': '备注、图标和标题颜色只影响左侧列表展示。',
+      'autoCollapse.title': '自动折叠不活跃工作区',
+      'autoCollapse.hint': '超过设定天数没有新会话的工作区会视为不活跃并从左侧列表折叠隐藏；置顶工作区除外。0 = 关闭。',
+      'autoCollapse.days': '天',
+      'autoCollapse.save': '保存',
+      'autoCollapse.invalid': '请输入 0–3650 之间的天数',
+      'autoCollapse.saved': '已保存',
+      'decorator.showOld': '显示不活跃工作区（{count}）',
+      'decorator.hideOld': '隐藏不活跃工作区',
       'panel.hint.providers': '保存后写入宿主 pi-ai 适配器，可直接在工作区模型里选择。',
       'panel.updated': '更新于 {time}',
       'panel.summary': '全局汇总',
@@ -159,8 +167,8 @@ window.__ModuleLoader__.load({
       'providers.saved': '已保存，模型目录稍后刷新',
       'providers.deleted': '已删除，模型目录稍后刷新',
       'providers.testing': '测试中…',
-      'providers.testOk': 'HTTP {status} · {latency}ms · {detail}',
-      'providers.testFail': 'HTTP {status} · {latency}ms · {error}',
+      'providers.testOk': '{latency}ms · {detail}',
+      'providers.testFail': '{latency}ms · {error}',
       'providers.testNetwork': '请求失败：{error}',
       'providers.validationRoute': '请填写合法的供应商 ID（字母、数字、点、下划线、连字符）',
       'providers.validationModels': '至少填写一个模型 ID',
@@ -189,6 +197,14 @@ window.__ModuleLoader__.load({
       'panel.hint.model': 'Applies only to sessions created or resumed later without their own model choice; existing sessions stay untouched.',
       'panel.hint.custom': 'For providers or models that are not in the model catalog.',
       'panel.hint.appearance': 'Notes, icons and title colors only change how the left list looks.',
+      'autoCollapse.title': 'Auto-collapse inactive workspaces',
+      'autoCollapse.hint': 'Workspaces with no new session for longer than this are treated as inactive and collapsed out of the sidebar list; pinned workspaces are excluded. 0 = off.',
+      'autoCollapse.days': 'days',
+      'autoCollapse.save': 'Save',
+      'autoCollapse.invalid': 'Enter a number of days between 0 and 3650',
+      'autoCollapse.saved': 'Saved',
+      'decorator.showOld': 'Show inactive workspaces ({count})',
+      'decorator.hideOld': 'Hide inactive workspaces',
       'panel.hint.providers': 'Saved into the host pi-ai adapter and selectable as a workspace model right away.',
       'panel.updated': 'Updated {time}',
       'panel.summary': 'Global summary',
@@ -293,8 +309,8 @@ window.__ModuleLoader__.load({
       'providers.saved': 'Saved. The model catalog refreshes shortly.',
       'providers.deleted': 'Deleted. The model catalog refreshes shortly.',
       'providers.testing': 'Testing…',
-      'providers.testOk': 'HTTP {status} · {latency}ms · {detail}',
-      'providers.testFail': 'HTTP {status} · {latency}ms · {error}',
+      'providers.testOk': '{latency}ms · {detail}',
+      'providers.testFail': '{latency}ms · {error}',
       'providers.testNetwork': 'Request failed: {error}',
       'providers.validationRoute': 'Enter a valid provider ID (letters, digits, dots, underscores, hyphens)',
       'providers.validationModels': 'Add at least one model ID',
@@ -342,6 +358,11 @@ window.__ModuleLoader__.load({
       '.wtk-chip{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-xs);color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px;white-space:nowrap;}',
       '.wtk-chip[data-brand="true"]{border-color:var(--dsw-alias-border-l3);color:var(--dsw-alias-label-primary);}',
       '.wtk-split{display:grid;grid-template-columns:minmax(200px,268px) minmax(0,1fr);gap:22px;align-items:start;}',
+      '.wtk-auto{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);}',
+      '.wtk-auto-main{display:flex;flex-direction:column;gap:2px;min-width:0;}',
+      '.wtk-auto-controls{display:flex;align-items:center;gap:6px;flex:0 0 auto;}',
+      '.wtk-auto-controls .wtk-input{width:84px;flex:0 0 84px;}',
+      '.wtk-auto-controls .wtk-hint{white-space:nowrap;}',
       '.wtk-master{display:flex;flex-direction:column;gap:10px;min-width:0;position:sticky;top:0;}',
       '.wtk-master-head{display:flex;align-items:center;justify-content:space-between;gap:8px;}',
       '.wtk-master-head span{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);}',
@@ -457,6 +478,9 @@ window.__ModuleLoader__.load({
       'button[data-wtk="toggle-all"]{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;flex:0 0 auto;}',
       'button[data-wtk="toggle-all"]:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);}',
       'button[data-wtk="toggle-all"]:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px;}',
+      'button[data-wtk="old-toggle"]{display:flex;align-items:center;justify-content:flex-start;width:100%;min-height:28px;margin-top:4px;padding:0 8px;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:11px;line-height:16px;text-align:left;cursor:pointer;white-space:nowrap;}',
+      'button[data-wtk="old-toggle"]:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);}',
+      'button[data-wtk="old-toggle"]:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px;}',
       'button[data-wtk="panel-entry"]{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;margin-left:auto;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;flex:0 0 auto;}',
       'button[data-wtk="panel-entry"]:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);}',
       'button[data-wtk="panel-entry"]:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px;}',
@@ -765,6 +789,9 @@ window.__ModuleLoader__.load({
         post: post,
         patchMeta: function (workspaceId, patch) {
           return post('/meta', { workspaceId: workspaceId, patch: patch })
+        },
+        patchSettings: function (patch) {
+          return post('/settings', { patch: patch })
         },
         loadProviders: loadProviders,
         patchProvider: patchProvider,
@@ -1324,6 +1351,7 @@ window.__ModuleLoader__.load({
       var snapshot = props.snapshot
       var backend = props.backend
       var t = props.t
+      var notify = props.notify
       var focusRequest = props.focusRequest
       var selectedPair = React.useState('')
       var selectedId = selectedPair[0]
@@ -1373,24 +1401,90 @@ window.__ModuleLoader__.load({
               h('span', { className: 'wtk-ws-item-sub' }, modelText(workspace, snapshot, t))),
             workspace.pinned ? h('span', { className: 'wtk-chip', 'data-brand': 'true' }, t('pinned')) : null)
         }))
-      return h('div', { className: 'wtk-split' },
-        h('aside', { className: 'wtk-master' },
-          h('div', { className: 'wtk-master-head' },
-            h('span', null, t('panel.workspaceCount', { count: workspaces.length }))),
-          h('div', { className: 'wtk-search' },
-            h(IconSearch, { size: 14 }),
-            h('input', {
-              className: 'wtk-input',
-              type: 'search',
-              value: query,
-              placeholder: t('panel.filter'),
-              'aria-label': t('panel.filter'),
-              onChange: function (event) { setQuery(event && event.target ? event.target.value : '') },
-            })),
-          list),
-        activeWorkspace
-          ? h(WorkspaceDetail, { key: activeWorkspace.workspaceId, workspace: activeWorkspace, snapshot: snapshot, backend: backend, t: t })
-          : h('div', { className: 'wtk-detail' }, h('div', { className: 'wtk-empty', style: { padding: '32px 18px' } }, t('panel.pickHint'))))
+      var settings = snapshot && snapshot.settings ? snapshot.settings : {}
+      var currentDays = Number(settings.autoCollapseDays) || 0
+      var daysPair = React.useState(String(currentDays))
+      var daysDraft = daysPair[0]
+      var setDaysDraft = daysPair[1]
+      var autoErrorPair = React.useState('')
+      var autoError = autoErrorPair[0]
+      var setAutoError = autoErrorPair[1]
+      var autoNoticePair = React.useState('')
+      var autoNotice = autoNoticePair[0]
+      var setAutoNotice = autoNoticePair[1]
+      React.useEffect(function () { setDaysDraft(String(currentDays)) }, [currentDays])
+      function saveAutoCollapse() {
+        var days = Number(String(daysDraft).trim())
+        if (!Number.isFinite(days) || days < 0 || days > 3650) {
+          setAutoNotice('')
+          setAutoError(t('autoCollapse.invalid'))
+          return
+        }
+        setAutoError('')
+        setAutoNotice('')
+        Promise.resolve(backend.patchSettings({ autoCollapseDays: Math.floor(days) })).then(function () {
+          if (!(typeof notify === 'function' && notify(t('autoCollapse.saved'), true))) {
+            setAutoNotice(t('autoCollapse.saved'))
+          }
+        }).catch(function (reason) {
+          setAutoError(t('action.failed', { message: String((reason && reason.message) || reason) }))
+        })
+      }
+      var autoCollapseBlock = h('div', { className: 'wtk-auto', 'data-wtk-auto': 'true' },
+        h('div', { className: 'wtk-auto-main' },
+          h('span', { className: 'wtk-form-label' }, t('autoCollapse.title')),
+          h('span', { className: 'wtk-hint' }, t('autoCollapse.hint'))),
+        h('div', { className: 'wtk-auto-controls' },
+          h('input', {
+            className: 'wtk-input',
+            type: 'number',
+            min: 0,
+            max: 3650,
+            step: 1,
+            value: daysDraft,
+            'data-wtk-auto-days': 'true',
+            'aria-label': t('autoCollapse.title'),
+            onChange: function (event) {
+              setDaysDraft(event && event.target ? event.target.value : '')
+              setAutoNotice('')
+            },
+            onKeyDown: function (event) {
+              if (event && event.key === 'Enter') {
+                if (typeof event.preventDefault === 'function') event.preventDefault()
+                saveAutoCollapse()
+              }
+            },
+          }),
+          h('span', { className: 'wtk-hint' }, t('autoCollapse.days')),
+          h('button', {
+            type: 'button',
+            className: 'wtk-btn',
+            'data-wtk-auto-save': 'true',
+            onClick: saveAutoCollapse,
+          }, t('autoCollapse.save'))),
+        autoError
+          ? h('span', { className: 'wtk-error' }, autoError)
+          : autoNotice ? h('span', { className: 'wtk-notice', 'data-wtk-auto-notice': 'true' }, autoNotice) : null)
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '16px' } },
+        autoCollapseBlock,
+        h('div', { className: 'wtk-split' },
+          h('aside', { className: 'wtk-master' },
+            h('div', { className: 'wtk-master-head' },
+              h('span', null, t('panel.workspaceCount', { count: workspaces.length }))),
+            h('div', { className: 'wtk-search' },
+              h(IconSearch, { size: 14 }),
+              h('input', {
+                className: 'wtk-input',
+                type: 'search',
+                value: query,
+                placeholder: t('panel.filter'),
+                'aria-label': t('panel.filter'),
+                onChange: function (event) { setQuery(event && event.target ? event.target.value : '') },
+              })),
+            list),
+          activeWorkspace
+            ? h(WorkspaceDetail, { key: activeWorkspace.workspaceId, workspace: activeWorkspace, snapshot: snapshot, backend: backend, t: t })
+            : h('div', { className: 'wtk-detail' }, h('div', { className: 'wtk-empty', style: { padding: '32px 18px' } }, t('panel.pickHint')))))
     }
 
     // ------------------------------------------------------------ 自定义模型供应商（设置页内分区）
@@ -1630,17 +1724,16 @@ window.__ModuleLoader__.load({
         var model = provider.models && provider.models[0] ? provider.models[0].id : ''
         setTestState({ route: route, pending: true, ok: false, text: t('providers.testing') })
         Promise.resolve(backend.testProvider(route, model)).then(function (data) {
-          var status = data && data.status ? data.status : ''
           var latency = data && data.latencyMs ? data.latencyMs : 0
           if (data && data.ok) {
-            setTestState({ route: route, pending: false, ok: true, text: t('providers.testOk', { status: status, latency: latency, detail: data.detail || '' }) })
+            setTestState({ route: route, pending: false, ok: true, text: t('providers.testOk', { latency: latency, detail: data.detail || '' }) })
             return
           }
           if (data && data.error) {
             setTestState({ route: route, pending: false, ok: false, text: t('providers.testNetwork', { error: data.error }) })
             return
           }
-          setTestState({ route: route, pending: false, ok: false, text: t('providers.testFail', { status: status, latency: latency, error: (data && data.detail) || '' }) })
+          setTestState({ route: route, pending: false, ok: false, text: t('providers.testFail', { latency: latency, error: (data && data.detail) || '' }) })
         }).catch(function (reason) {
           setTestState({ route: route, pending: false, ok: false, text: t('providers.testNetwork', { error: String((reason && reason.message) || reason) }) })
         })
@@ -1932,6 +2025,7 @@ window.__ModuleLoader__.load({
       var backend = props.backend
       var t = props.t
       var decorator = props.decorator
+      var notify = props.notify
       var state = useStoreState(store)
       var snapshot = state.snapshot
       var focusRequest = useFocusRequest()
@@ -1995,7 +2089,7 @@ window.__ModuleLoader__.load({
       var body
       if (tab === 'providers') body = h(ProvidersSection, { store: store, backend: backend, t: t })
       else if (tab === 'usage') body = h(UsageSection, { snapshot: snapshot, t: t, workspaces: workspaces, total: total })
-      else body = h(WorkspacesPane, { workspaces: workspaces, snapshot: snapshot, backend: backend, t: t, focusRequest: focusRequest })
+      else body = h(WorkspacesPane, { workspaces: workspaces, snapshot: snapshot, backend: backend, notify: notify, t: t, focusRequest: focusRequest })
       return h('div', { className: 'wtk-page' },
         h('header', { className: 'wtk-page-head' },
           h('div', null,
@@ -2039,6 +2133,8 @@ window.__ModuleLoader__.load({
       var reportedMissing = false
       var disposed = false
       var lastStyleText = ''
+      var showOld = false
+      var hiddenOldSet = new Set()
       function qsa(root, selector) {
         if (!root || typeof root.querySelectorAll !== 'function') return []
         return toArray(root.querySelectorAll(selector))
@@ -2151,10 +2247,17 @@ window.__ModuleLoader__.load({
         if (snapshotRunning) return false
         return covered ? false : workspace.running === true
       }
-      function syncStyleTag(workspaces) {
+      function syncStyleTag(workspaces, hiddenOldIds) {
         var tag = ensureStyleTag()
         var rules = []
         var statuses = statusSnapshot()
+        hiddenOldIds.forEach(function (workspaceId) {
+          var rowRule = '[data-row-key="workspace:' + cssAttrEscape(workspaceId) + '"]'
+          rules.push(rowRule + '{display:none;}')
+          // 只隐藏该工作区自己的会话行与“展开更多”按钮；树形视图里嵌套的子工作区不受影响。
+          rules.push('[class*="_groupSection"]:has(>' + rowRule + ') > [data-row-key^="session:"]{display:none;}')
+          rules.push('[class*="_groupSection"]:has(>' + rowRule + ') > [data-row-key^="overflow:"]{display:none;}')
+        })
         workspaces.forEach(function (workspace) {
           if (!workspace) return
           var titleRule = '[data-row-key="workspace:' + cssAttrEscape(workspace.workspaceId) + '"] [class*="_title"]'
@@ -2409,6 +2512,51 @@ window.__ModuleLoader__.load({
         if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label)
         if (button.getAttribute('title') !== label) button.setAttribute('title', label)
       }
+      function isGroupSection(node) {
+        return Boolean(node && node.getAttribute && String(node.getAttribute('class') || '').indexOf('_groupSection') !== -1)
+      }
+      function workspaceList() {
+        var row = qs(d, ROW_SELECTOR)
+        var group = row
+        while (group && !isGroupSection(group)) group = group.parentNode
+        if (group && group.parentNode) return group.parentNode
+        var groups = qsa(d, '[class*="_groupSection"]')
+        if (groups.length && groups[0].parentNode) return groups[0].parentNode
+        return qs(d, '[class*="_list"]')
+      }
+      function syncOldToggle(oldCount) {
+        var existing = qs(d, 'button[data-wtk="old-toggle"]')
+        if (oldCount <= 0) {
+          showOld = false
+          if (existing && existing.parentNode) existing.parentNode.removeChild(existing)
+          return
+        }
+        var button = existing
+        if (!button) {
+          button = d.createElement('button')
+          button.setAttribute('type', 'button')
+          button.setAttribute('data-wtk', 'old-toggle')
+          button.addEventListener('click', function (event) {
+            if (event && typeof event.preventDefault === 'function') event.preventDefault()
+            if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
+            showOld = !showOld
+            scheduleDecorate()
+          })
+        }
+        // 追加到工作区列表末尾（隐藏项 display:none 不占位），而不是占用区块表头。
+        var container = workspaceList()
+        if (!container) {
+          if (button.parentNode) button.parentNode.removeChild(button)
+          return
+        }
+        if (button.parentNode !== container || container.children[container.children.length - 1] !== button) {
+          container.appendChild(button)
+        }
+        var label = showOld ? t('decorator.hideOld') : t('decorator.showOld', { count: oldCount })
+        if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label)
+        if (button.getAttribute('title') !== label) button.setAttribute('title', label)
+        if (button.textContent !== label) button.textContent = label
+      }
       function decorateHeaders(expandedExists) {
         var headers = qsa(d, HEADER_SELECTOR)
         headers.forEach(function (header) {
@@ -2431,6 +2579,12 @@ window.__ModuleLoader__.load({
           updateToggleButton(button, expandedExists)
         })
       }
+      function isHiddenRow(row) {
+        return hiddenOldSet.has(rowWorkspaceId(row))
+      }
+      function visibleRows() {
+        return qsa(d, ROW_SELECTOR).filter(function (row) { return !isHiddenRow(row) })
+      }
       function collapseState(rows) {
         var collapsed = 0
         var expanded = 0
@@ -2441,6 +2595,19 @@ window.__ModuleLoader__.load({
         })
         return { collapsed: collapsed, expanded: expanded }
       }
+      // 自动折叠阈值来自全局设置；0 或非法值表示关闭。
+      function autoCollapseDays(snapshot) {
+        var settings = snapshot && snapshot.settings
+        var days = Number(settings && settings.autoCollapseDays)
+        return Number.isFinite(days) && days > 0 ? days : 0
+      }
+      // 只按“最近一次新会话”判断；置顶工作区永不自动收起。
+      function isStaleWorkspace(workspace, days, now) {
+        if (!workspace || workspace.pinned) return false
+        var last = Date.parse(workspace.lastSessionAt || '')
+        if (Number.isNaN(last)) return false
+        return now - last > days * 86400000
+      }
       function decorateNow() {
         if (disposed) return
         ensureObserver()
@@ -2450,7 +2617,21 @@ window.__ModuleLoader__.load({
         workspaces.forEach(function (workspace) {
           if (workspace && workspace.workspaceId) byId[workspace.workspaceId] = workspace
         })
-        syncStyleTag(workspaces)
+        var days = autoCollapseDays(snapshot)
+        var now = Date.now()
+        var statuses = statusSnapshot()
+        var oldIds = []
+        if (days > 0) {
+          workspaces.forEach(function (workspace) {
+            if (!workspace || !workspace.workspaceId) return
+            if (!isStaleWorkspace(workspace, days, now)) return
+            // 正在执行任务的不活跃工作区不隐藏，避免把用户正在看的工作区收走。
+            if (isRunning(workspace, statuses)) return
+            oldIds.push(workspace.workspaceId)
+          })
+        }
+        hiddenOldSet = new Set(showOld ? [] : oldIds)
+        syncStyleTag(workspaces, showOld ? [] : oldIds)
         var rows = qsa(d, ROW_SELECTOR)
         rows.forEach(function (row) {
           var workspaceId = rowWorkspaceId(row)
@@ -2458,8 +2639,9 @@ window.__ModuleLoader__.load({
           if (!workspace) return
           decorateRow(row, workspace, snapshot)
         })
-        var state = collapseState(rows)
+        var state = collapseState(visibleRows())
         decorateHeaders(state.expanded > 0)
+        syncOldToggle(oldIds.length)
       }
       function clickRows(rows) {
         if (toggling) return
@@ -2480,16 +2662,14 @@ window.__ModuleLoader__.load({
         }
       }
       function expandAll() {
-        var rows = qsa(d, ROW_SELECTOR)
-        clickRows(rows.filter(function (row) { return row.getAttribute('aria-expanded') === 'false' }))
+        clickRows(visibleRows().filter(function (row) { return row.getAttribute('aria-expanded') === 'false' }))
       }
       function collapseAll() {
-        var rows = qsa(d, ROW_SELECTOR)
-        clickRows(rows.filter(function (row) { return row.getAttribute('aria-expanded') === 'true' }))
+        clickRows(visibleRows().filter(function (row) { return row.getAttribute('aria-expanded') === 'true' }))
       }
       function toggleAll() {
         if (toggling) return
-        var rows = qsa(d, ROW_SELECTOR)
+        var rows = visibleRows()
         // 与按钮展示的语义保持一致：还有展开行 → 收起它们；全部已收起 → 展开全部。
         var expanded = rows.filter(function (row) { return row.getAttribute('aria-expanded') === 'true' })
         if (expanded.length) clickRows(expanded)
@@ -2693,13 +2873,24 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------------ 槽位组件
     function createPageComponent(ctx, store, backend, decorator) {
+      function notify(text, ok) {
+        try {
+          if (ctx && ctx.contextMenus && typeof ctx.contextMenus.notify === 'function') {
+            ctx.contextMenus.notify(text, ok !== false)
+            return true
+          }
+        } catch (error) {
+          /* Toast 服务不可用时静默降级 */
+        }
+        return false
+      }
       return function Page(props) {
         var t = props.t || ctx.locale.bind(NS)
         // 原生 main 槽的容器是 `flex:1;min-height:0` 且外层 overflow:hidden，
         // 所以插件必须自己撑满高度并管理滚动，否则内容会被裁掉且无法滚动。
         return h('div', { className: 'wtk-root' },
           h('div', { className: 'wtk-scroll' },
-            h(PanelPage, { store: store, backend: backend, decorator: decorator, t: t })))
+            h(PanelPage, { store: store, backend: backend, decorator: decorator, notify: notify, t: t })))
       }
     }
 

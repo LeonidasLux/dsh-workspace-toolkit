@@ -58,6 +58,10 @@
 - **展开 / 收起全部**：工作区区块标题右侧一个小图标按钮，一键展开或收起所有工作区
   （只要还有一个工作区是展开的，就显示「收起全部」；全部收起后才显示「展开全部」，
   按行上的 `aria-expanded` 判断后逐行触发原生点击）。
+- **自动折叠不活跃工作区**：面板「工作区」页顶部可配置天数（默认 7，`0` = 关闭），保存成功后页面顶部弹出 toast。最近一次新会话
+  早于阈值的工作区视为不活跃，会从左侧工作区列表折叠隐藏（连同其会话行），**置顶工作区**与正在执行任务的工作区除外。
+  工作区列表末尾会出现「显示不活跃工作区（N）」按钮，可临时展开这些工作区；再次点击即可隐藏。
+  最近会话时间由宿主从会话索引的 `createdAt` 计算，关闭该功能时不额外读取会话索引。
 - **置顶标记**：已置顶的工作区标题前显示品牌色图钉，一眼可辨；排序本身由宿主
   `workspaceRegistry.insertBefore(id, beforeId)` 改写**原生持久化顺序**完成，
   所以拖拽、分组、重启后都和原生一致（不是 CSS 排序 hack）。
@@ -91,8 +95,8 @@
   新供应商即时出现在工作区的「配置模型」下拉里。插件**不内置任何厂商**。
 - API Key 写入宿主凭据库（`~/.dsh/.credentials.yaml` 的 `refs`），配置里只保存 `apiKeyEnv` 引用，
   接口与界面都不会回显密钥明文。
-- 每行提供「测试」：host 用该供应商的 baseURL / headers / 凭据真实发一次 16 token 的请求，
-  行内显示 `HTTP 200 · 812ms · model=…` 或具体错误（超时 20s）。
+- 每行提供「测试」：host 通过 Harness 自己的 LLM 服务（`prepareCall` + `stream`）发一次 16 token 的请求，
+  与会话同一条链路（含 `headersProfile` 注入与凭据解析），行内显示 `812ms · model=…` 或具体错误（超时 20s）。
 
 > 需要宿主提供 `configEditor` 与 `credentials` 服务；缺失时该分区显示为不可用，其余功能不受影响。
 
@@ -126,7 +130,8 @@ dsh plugin --profile web add /absolute/path/to/workspace-toolkit-plugin
 - backend 不可用时回退到 `~/.dsh/profiles/<profile>/plugin-data/workspace-toolkit.json`（tmp + rename 原子写）。
 - 每个工作区只存：`model`（覆盖，null 表示跟随）、`note`、`icon`、`color`、`pinned`（用于展示与向下兼容）；
   真正的排序以宿主工作区注册表为准。
-- 全局只存：`pinnedOrder`（置顶块顺序）；`settings.showSidebarEntry` 为早期侧边栏入口留下的历史字段，
+- 全局只存：`pinnedOrder`（置顶块顺序）与 `settings`；`settings.autoCollapseDays` 为自动折叠天数
+  （默认 7，`0` = 关闭）。`settings.showSidebarEntry` 为早期侧边栏入口留下的历史字段，
   现在不再生效（入口已移除），读写时保留以免破坏旧数据。
 
 数据结构版本 `2`，读取时会自动从 v1（`order` / `collapsed` / 按 cwd 分桶的旧数据）迁移丢弃无关字段。
@@ -142,7 +147,7 @@ dsh plugin --profile web add /absolute/path/to/workspace-toolkit-plugin
 | GET | `/workspace-toolkit/ping` | 诊断：存储方式、工作区数、置顶块、模型提供方数、最近一次客户端报告 |
 | GET | `/workspace-toolkit/providers` | 自定义模型供应商列表（`{available, entryId, providers}`，永不返回密钥） |
 | POST | `/workspace-toolkit/providers` | 新增/编辑/删除供应商：`{route, patch:{…, apiKey?, delete?}}`，`apiKey` 只写不读 |
-| POST | `/workspace-toolkit/providers/test` | 连通性测试：`{route, model?}` → `{ok, url, status, latencyMs, detail}` |
+| POST | `/workspace-toolkit/providers/test` | 连通性测试：`{route, model?}` → `{ok, latencyMs, detail}` 或 `{ok:false, error}` |
 
 ## 边界与已知限制
 
