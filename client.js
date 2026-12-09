@@ -2322,7 +2322,7 @@ window.__ModuleLoader__.load({
           t('decorator.modelTitle') + ': ' + modelLabel, '')
       }
       // 展开 / 收起全部的图标：两个**同向** chevron（不要画成上下对称内扣的 ⌃⌄，14px 下会看成叉号 ✕）。
-      function toggleIcon(collapsedExists) {
+      function toggleIcon(expandedExists) {
         var size = 16
         var svgNode = d.createElementNS('http://www.w3.org/2000/svg', 'svg')
         svgNode.setAttribute('width', String(size))
@@ -2334,11 +2334,11 @@ window.__ModuleLoader__.load({
         svgNode.setAttribute('stroke-linecap', 'round')
         svgNode.setAttribute('stroke-linejoin', 'round')
         svgNode.setAttribute('aria-hidden', 'true')
-        // 有收起行 → 点击会「展开全部」：两个向下的 chevron；
-        // 全部展开 → 点击会「收起全部」：两个向上的 chevron。
-        var paths = collapsedExists
-          ? ['M4.6 4.1L8 7.5l3.4-3.4', 'M4.6 8.5L8 11.9l3.4-3.4']
-          : ['M4.6 11.9L8 8.5l3.4 3.4', 'M4.6 7.5L8 4.1l3.4 3.4']
+        // 有展开行 → 点击会「收起全部」：两个向上的 chevron；
+        // 全部收起 → 点击会「展开全部」：两个向下的 chevron。
+        var paths = expandedExists
+          ? ['M4.6 11.9L8 8.5l3.4 3.4', 'M4.6 7.5L8 4.1l3.4 3.4']
+          : ['M4.6 4.1L8 7.5l3.4-3.4', 'M4.6 8.5L8 11.9l3.4-3.4']
         paths.forEach(function (spec) {
           var path = d.createElementNS('http://www.w3.org/2000/svg', 'path')
           path.setAttribute('d', spec)
@@ -2346,13 +2346,15 @@ window.__ModuleLoader__.load({
         })
         return svgNode
       }
-      function updateToggleButton(button, collapsedExists) {
-        var label = collapsedExists ? t('decorator.toggleExpand') : t('decorator.toggleCollapse')
+      // 按当前树状态决定按钮语义：只要还有一个工作区展开就展示「收起全部」，
+      // 全部收起（或没有可展开行）时才展示「展开全部」。
+      function updateToggleButton(button, expandedExists) {
+        var label = expandedExists ? t('decorator.toggleCollapse') : t('decorator.toggleExpand')
         if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label)
         if (button.getAttribute('title') !== label) button.setAttribute('title', label)
         var icon = qs(button, 'svg')
         if (icon && icon.parentNode) icon.parentNode.removeChild(icon)
-        button.appendChild(toggleIcon(collapsedExists))
+        button.appendChild(toggleIcon(expandedExists))
       }
       // 工具箱入口：工作区表头里紧贴搜索框左侧的图标按钮，点击打开 main keyed 面板。
       function panelEntryIcon() {
@@ -2407,7 +2409,7 @@ window.__ModuleLoader__.load({
         if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label)
         if (button.getAttribute('title') !== label) button.setAttribute('title', label)
       }
-      function decorateHeaders(collapsedExists) {
+      function decorateHeaders(expandedExists) {
         var headers = qsa(d, HEADER_SELECTOR)
         headers.forEach(function (header) {
           syncPanelEntry(header)
@@ -2426,7 +2428,7 @@ window.__ModuleLoader__.load({
             if (label && label.parentNode === header) header.insertBefore(button, label.nextSibling)
             else header.appendChild(button)
           }
-          updateToggleButton(button, collapsedExists)
+          updateToggleButton(button, expandedExists)
         })
       }
       function collapseState(rows) {
@@ -2457,7 +2459,7 @@ window.__ModuleLoader__.load({
           decorateRow(row, workspace, snapshot)
         })
         var state = collapseState(rows)
-        decorateHeaders(state.collapsed > 0)
+        decorateHeaders(state.expanded > 0)
       }
       function clickRows(rows) {
         if (toggling) return
@@ -2488,9 +2490,10 @@ window.__ModuleLoader__.load({
       function toggleAll() {
         if (toggling) return
         var rows = qsa(d, ROW_SELECTOR)
-        var collapsed = rows.filter(function (row) { return row.getAttribute('aria-expanded') === 'false' })
-        if (collapsed.length) clickRows(collapsed)
-        else clickRows(rows.filter(function (row) { return row.getAttribute('aria-expanded') === 'true' }))
+        // 与按钮展示的语义保持一致：还有展开行 → 收起它们；全部已收起 → 展开全部。
+        var expanded = rows.filter(function (row) { return row.getAttribute('aria-expanded') === 'true' })
+        if (expanded.length) clickRows(expanded)
+        else clickRows(rows.filter(function (row) { return row.getAttribute('aria-expanded') === 'false' }))
       }
       function attach() {
         if (disposed) return

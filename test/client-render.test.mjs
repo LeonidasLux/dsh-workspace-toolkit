@@ -1043,25 +1043,25 @@ decorator.decorateNow()
 check('decorator removes cleared spans', spansFor('ws-a').length === 0)
 check('decorator clears color rules', nativeDoc.querySelector('style[data-wtk="styles"]').textContent === '')
 
-// 恢复数据后测试 toggle-all：ws-b 处于收起状态，点击应只展开 ws-b
+// 恢复数据后测试 toggle-all：ws-a 已展开、ws-b 收起 → 展示「收起全部」，点击只收起 ws-a
 decoStore.set({ phase: 'ready', error: '', snapshot: SNAPSHOT })
 decorator.decorateNow()
 const toggleButton = header.querySelector('button[data-wtk="toggle-all"]')
-check('toggle-all aria-label expand', toggleButton.getAttribute('aria-label') === '展开全部工作区')
-// 图标必须是两个同向 chevron（同向才不会在 16px 下看成叉号 ✕）
-const expandPaths = toggleButton.querySelectorAll('path').map((node) => node.getAttribute('d'))
-check('toggle-all expand icon has two chevrons', expandPaths.length === 2)
-check('toggle-all expand chevrons point the same way', expandPaths.every((d) => d.includes('l3.4-3.4')))
+check('toggle-all shows collapse while any row expanded', toggleButton.getAttribute('aria-label') === '收起全部工作区')
+// 图标必须是两个同向 chevron（同向才不会在 16px 下看成叉号 ✕），展开态向上
+const collapsePaths = toggleButton.querySelectorAll('path').map((node) => node.getAttribute('d'))
+check('toggle-all collapse icon has two chevrons', collapsePaths.length === 2)
+check('toggle-all collapse chevrons point the same way', collapsePaths.every((d) => d.includes('l3.4 3.4')))
 toggleButton.click()
-check('toggle-all clicks only collapsed row', clickCounts['ws-b'] === 1 && !clickCounts['ws-a'])
-check('toggle-all expanded ws-b', nativeRows['ws-b'].getAttribute('aria-expanded') === 'true')
+check('toggle-all clicks only expanded row', clickCounts['ws-a'] === 1 && !clickCounts['ws-b'])
+check('toggle-all collapsed ws-a', nativeRows['ws-a'].getAttribute('aria-expanded') === 'false')
 decorator.decorateNow()
 const toggleButton2 = header.querySelector('button[data-wtk="toggle-all"]')
-check('toggle-all aria-label collapse', toggleButton2.getAttribute('aria-label') === '收起全部工作区')
-const collapsePaths = toggleButton2.querySelectorAll('path').map((node) => node.getAttribute('d'))
-check('toggle-all collapse chevrons point the same way', collapsePaths.length === 2 && collapsePaths.every((d) => d.includes('l3.4 3.4')))
+check('toggle-all shows expand once every row collapsed', toggleButton2.getAttribute('aria-label') === '展开全部工作区')
+const expandPaths = toggleButton2.querySelectorAll('path').map((node) => node.getAttribute('d'))
+check('toggle-all expand chevrons point the same way', expandPaths.length === 2 && expandPaths.every((d) => d.includes('l3.4-3.4')))
 toggleButton2.click()
-check('toggle-all collapses both rows', nativeRows['ws-a'].getAttribute('aria-expanded') === 'false' && nativeRows['ws-b'].getAttribute('aria-expanded') === 'false')
+check('toggle-all expands both rows', nativeRows['ws-a'].getAttribute('aria-expanded') === 'true' && nativeRows['ws-b'].getAttribute('aria-expanded') === 'true')
 
 const liveSnapshot = Object.assign({}, SNAPSHOT, {
   workspaces: [

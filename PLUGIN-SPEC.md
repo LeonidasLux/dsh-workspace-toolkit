@@ -106,7 +106,7 @@ body: `{ "patch": { "showSidebarEntry": boolean } }` → 返回 snapshot。
   - 有 `model` 配置时追加 `<span data-wtk="model">` 显示 `model.model`（若太长截断 12 字符）；无配置不渲染（跟随当前模型）。
   - 颜色：**不写行内样式到原生节点**，而是把 `[data-row-key="workspace:<id>"] [class*="_title"]{color:<color>}` 规则写进自建 `<style data-wtk="styles">`（每次数据更新重算全部规则）。
   - 幂等：装饰前先查询 `[data-wtk]` 是否已存在（用 `[data-wtk-for="<workspaceId>"]` 归属标记），已存在则只更新文本，不重复 append。
-- 区块头「展开/收起全部」按钮：append 到 `[class*="_sectionHeader"]` 末尾（headerActions 之后），自建 `button[data-wtk="toggle-all"]`，28×28，`aria-label` 走 locale，用 SVG（全展开/全收起两态可切换，或点击时先判定当前状态）。点击逻辑：取所有 `[role="treeitem"][data-row-key^="workspace:"]`，若存在 `aria-expanded="false"` → 目标=全部展开（只点那些 false 的）；否则目标=全部收起（只点 true 的）；逐个 `row.click()`。点击前给标记防止自己的 MutationObserver 反复执行。
+- 区块头「展开/收起全部」按钮：append 到 `[class*="_sectionHeader"]` 末尾（headerActions 之后），自建 `button[data-wtk="toggle-all"]`，28×28，`aria-label` 走 locale，用 SVG（全展开/全收起两态可切换）。展示语义：**只要存在一个 `aria-expanded="true"` 的工作区行就展示「收起全部」**，全部行都收起（或没有可展开行）时才展示「展开全部」。点击逻辑与展示一致：取所有 `[role="treeitem"][data-row-key^="workspace:"]`，若存在 `aria-expanded="true"` → 目标=全部收起（只点那些 true 的）；否则目标=全部展开（只点那些 false 的）；逐个 `row.click()`。点击前给标记防止自己的 MutationObserver 反复执行。
 - 同步机制：`MutationObserver` 观察 `.NSkPbW_list` 祖先（用 `[class*="_listArea"]`）的 `childList` + `subtree`，以及 workspace 行的 `aria-expanded` 属性；用 `requestAnimationFrame` 合并（一帧最多一次）。注意避免自触发死循环：装饰函数只 append 缺失节点、只在文本变化时写 textContent；不删除/重排原生节点。
 - 卸载：断开 observer、移除全部 `[data-wtk]` 节点与自建 style、恢复（无需恢复原生属性，因为未改动）。
 - 若 3 秒内找不到原生容器 → 上报 `/client-report`（label `decorator:no-container`）并停止重试（避免刷屏），但保留 30s 后一次重探。
@@ -339,3 +339,12 @@ reconcile / HMR 生效）；API key 走 `credentials.set`，配置里只留 `api
   `sessionIds` 里，不刷新就无法把新会话映射到所属工作区。
 - **测试**：host-contract 新增 `runningSessionIds` 断言；client-render 新增「实时状态缺失时用逐会话快照
   兜底」「新会话实时空闲后熄灭」「开始/结束执行各触发一次快照刷新」断言。
+
+### v4.0.2（「展开/收起全部」按展开状态展示）
+
+- **问题**：按钮原来按「是否存在收起行」决定语义，混合状态下（部分展开、部分收起）显示的是「展开全部」，
+  与用户直觉不一致：已经能看到展开内容时，更常见的是想一键收起。
+- **改法**：展示与点击都改为以「是否存在展开行」为准 —— 只要还有一个工作区展开就展示「收起全部」
+  （两个向上 chevron），点击收起全部已展开行；全部行都收起后才展示「展开全部」（两个向下 chevron），
+  点击展开全部收起行。
+- **测试**：client-render 更新 toggle-all 断言（混合态展示收起全部、只点展开行、全收起后展示展开全部、展开全部行）。
