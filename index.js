@@ -1,7 +1,7 @@
 // 工作区工具箱 · Host half
 //
 // 职责：
-//   1. 持久化插件数据：每个工作区的模型覆盖 / 备注 / 名称颜色 / 置顶顺序，
+//   1. 持久化插件数据：每个工作区的模型覆盖 / 备注 / 图标 / 名称颜色 / 置顶顺序，
 //      以及全局设置（侧边栏入口开关）。优先落在 Harness 的 storage json backend 上，
 //      没有该服务时回退到 profile 下的 JSON 文件。
 //   2. 新建会话（agent/created，serial 且首请求前 await）时，把所属工作区配置的模型
@@ -91,6 +91,9 @@ function sanitizeModel(value) {
 }
 
 // 颜色只接受可安全内联进自建样式表的值：#hex / rgb() / rgba() / hsl() / hsla() / var(--token)
+// 工作区图标只允许内置键；客户端与 icons/*.svg 共用同一套几何。
+const WORKSPACE_ICONS = new Set(['github', 'gerrit', 'gitlab', 'dsh', 'open-source', 'company'])
+
 const COLOR_SAFE = [
   /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/,
   /^rgba?\(\s*[0-9.%\s,/]+\)$/,
@@ -103,6 +106,11 @@ function sanitizeColor(value) {
   if (!color || color.length > 64) return ''
   for (const pattern of COLOR_SAFE) if (pattern.test(color)) return color
   return ''
+}
+
+function sanitizeIcon(value) {
+  const key = typeof value === 'string' ? value.trim() : ''
+  return WORKSPACE_ICONS.has(key) ? key : ''
 }
 
 function sanitizeNote(value) {
@@ -118,6 +126,7 @@ function sanitizePatch(patch) {
   if ('pinned' in patch) out.pinned = Boolean(patch.pinned)
   if ('note' in patch) out.note = sanitizeNote(patch.note)
   if ('color' in patch) out.color = sanitizeColor(patch.color)
+  if ('icon' in patch) out.icon = sanitizeIcon(patch.icon)
   return out
 }
 
@@ -921,12 +930,13 @@ export function apply(ctx, config) {
   function workspaceMeta(workspaceId) {
     const record = store.records[workspaceId]
     if (!record || typeof record !== 'object') {
-      return { pinned: false, note: '', color: '', model: null }
+      return { pinned: false, note: '', color: '', icon: '', model: null }
     }
     return {
       pinned: Boolean(record.pinned),
       note: typeof record.note === 'string' ? record.note : '',
       color: typeof record.color === 'string' ? record.color : '',
+      icon: sanitizeIcon(record.icon),
       model: sanitizeModel(record.model),
     }
   }
@@ -994,6 +1004,7 @@ export function apply(ctx, config) {
         pinned: pinnedOrder.includes(workspace.id) || meta.pinned,
         note: meta.note,
         color: meta.color,
+        icon: meta.icon,
         model: meta.model,
         running,
         usage: bucket,
@@ -1037,6 +1048,7 @@ export function apply(ctx, config) {
       if ('model' in patch) next.model = patch.model
       if ('note' in patch) next.note = patch.note
       if ('color' in patch) next.color = patch.color
+      if ('icon' in patch) next.icon = patch.icon
       if ('pinned' in patch) next.pinned = patch.pinned
       await store.setWorkspace(workspaceId, next)
       if ('pinned' in patch) {

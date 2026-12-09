@@ -51,6 +51,7 @@
       "pinned": false,
       "note": "",
       "color": "",
+      "icon": "",
       "running": false,
       "model": { "provider": "deepseek-official", "model": "deepseek-flash", "reasoningEffort": "..." },
       "usage": { "inputTokens": 0, "outputTokens": 0, "totalTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0, "reasoningTokens": 0, "sessions": 0 },
@@ -65,10 +66,11 @@
 - `workspace[]` 顺序 = `workspaceRegistry.list()` 顺序（已含置顶效果）。
 - `model` 为 `null` 表示「跟随当前模型」。
 - `color` 为空串表示默认色；非空为 CSS 颜色字符串（`#rgb`/`rgb()`/`hsl()` 或主题 token 名，host 侧做白名单校验，只允许 `#hex`、`rgb()/rgba()/hsl()/hsla()`、`var(--dsw-*)`）。
+- `icon` 为空串表示不显示图标；非空只允许内置键 `github | gerrit | gitlab | dsh | open-source | company`，未知键按空串处理。图标几何定义在 `client.js`，`icons/<key>.svg` 由同一份定义生成（client-render 测试校验两边一致）。
 - `running` 表示该工作区是否有会话正在执行（host 读取 `agents.get(sessionId).status === 'running'`）；客户端还会实时合并 `uiSession.sessionStatus`。
 
 ### POST /workspace-toolkit/meta
-body: `{ "workspaceId": "...", "patch": { "note"?: string, "color"?: string, "model"?: object|null, "pinned"?: boolean } }`
+body: `{ "workspaceId": "...", "patch": { "note"?: string, "color"?: string, "icon"?: string, "model"?: object|null, "pinned"?: boolean } }`
 - 支持批量 `{ "items": [{ "workspaceId", "patch" }, ...] }`。
 - `pinned: true` → 把该工作区移到**置顶块最前**（`insertBefore(wsId, 当前第一个置顶工作区id)`；已置顶时重复置顶也会提前，用于调整多个置顶工作区的相对顺序）；`pinned: false` → 移到置顶块之后。
 - 新会话（`agent/created` 的 `startup`）或已有会话收到新用户消息（`session/event` 的 `user/message`，`data.source.kind === 'user'`）时，非置顶工作区自动移到置顶块之后的第一位；置顶块内部顺序不变。
@@ -91,7 +93,7 @@ body: `{ "patch": { "showSidebarEntry": boolean } }` → 返回 snapshot。
 ## 4. 客户端实现要求
 ### 4.1 槽位注册（4 处，全部 lazy + 包 try/catch 上报）
 1. `sidebar.footer.action`，id `workspace-toolkit-entry`，order 90，label 走 locale；**仅当 `settings.showSidebarEntry === true` 才渲染**（否则返回 null/不注册；随 snapshot 轮询更新）。图标用内联 SVG（16px，currentColor），点击 `ctx.layout.selectPanel('workspace-toolkit')`。
-2. `settings.section`，id `workspace-toolkit`，order 60，标题「工作区模型与用量」；内含：侧边栏入口开关（写 `/settings`）、每工作区：模型选择（下拉：跟随当前模型 / 各 provider+model / 自定义输入 provider+model）、备注输入、颜色（颜色 input + 预设色块）、置顶开关、Token 用量（input/output/total/cache/reasoning + 会话数）、「打开总览面板」按钮。
+2. `settings.section`，id `workspace-toolkit`，order 60，标题「工作区模型与用量」；内含：侧边栏入口开关（写 `/settings`）、每工作区：模型选择（下拉：跟随当前模型 / 各 provider+model / 自定义输入 provider+model）、备注输入、颜色（预设色块行 + 末尾自定义色块：点击弹出气泡 RGB 选择器，确认后写 `#rrggbb`）、置顶开关、Token 用量（input/output/total/cache/reasoning + 会话数）、「打开总览面板」按钮。
 3. `settings.section.icon`，id `workspace-toolkit`，order 60，自绘 SVG（与 icon.svg 同源）。
 4. `main`（keyed，`key: 'workspace-toolkit'`），总览面板：全部工作区表格（名称/路径/模型/置顶/备注/颜色/会话数/totalTokens，可排序或直接按 registry 顺序）、全局汇总（总 token、按 provider/model 汇总可选）、「全部展开/收起」（调用装饰器方法）、刷新 + 最后更新时间。
 
@@ -100,6 +102,7 @@ body: `{ "patch": { "showSidebarEntry": boolean } }` → 返回 snapshot。
 - 装饰对象：`[role="treeitem"][data-row-key^="workspace:"]`（工作区行）与 `[class*="_sectionHeader"]`（区块头）。
 - 对每个工作区行：
   - 若 `note` 非空 → 在 `[class*="_projectText"]` 内 `.title` **之后** append `<span data-wtk="note">`，文案 `（note）`，样式：12px、`--dsw-alias-label-tertiary`、ellipsis、不换行。
+  - 若 `icon` 非空 → 隐藏原生 `[class*="_folder"]` 槽位内的 `svg`（自建样式规则，不改原生节点属性），并在同一槽位追加 `<span data-wtk="icon" data-wtk-icon="<key>">`，内嵌内置 SVG（16px，`currentColor`）；图标切换时就地替换 SVG，不重复插入。原生 hover 隐藏 folder 槽位并显示 chevron，替换图标自动跟随该交互。
   - 有 `model` 配置时追加 `<span data-wtk="model">` 显示 `model.model`（若太长截断 12 字符）；无配置不渲染（跟随当前模型）。
   - 颜色：**不写行内样式到原生节点**，而是把 `[data-row-key="workspace:<id>"] [class*="_title"]{color:<color>}` 规则写进自建 `<style data-wtk="styles">`（每次数据更新重算全部规则）。
   - 幂等：装饰前先查询 `[data-wtk]` 是否已存在（用 `[data-wtk-for="<workspaceId>"]` 归属标记），已存在则只更新文本，不重复 append。
@@ -291,3 +294,34 @@ reconcile / HMR 生效）；API key 走 `credentials.set`，配置里只留 `api
   结果通过 `ctx.contextMenus.notify` 提示（`workspace.pathCopied` / `workspace.pathCopyFailed`）。
 - **测试**：client-render 菜单断言更新为 `pin-top,unpin,copyPath,copyRelativePath,config`，
   新增剪贴板写入与成功提示断言；全套 **ALL PASSED**。
+
+### v3.3.0（工作区图标）
+
+- **新增**：每个工作区可配置一个图标，内置 `github` / `gerrit` / `gitlab` / `dsh` / `open-source` / `company`
+  六种；面板里以图标按钮选择（再次点击已选图标即清除），左侧工作区行直接替换原生文件夹图标。
+- **数据**：记录新增 `icon` 字段，host 侧白名单校验（未知键按空串处理），快照与 `/meta` 契约同步扩展。
+- **图标文件**：`icons/*.svg` 与 `client.js` 内的几何定义来自同一份数据；图形保持单色，
+  跟随 `currentColor`，深/浅主题都适用；`package.json` 的 `exports` / `files` 一并暴露 `./icons/*`。
+- **测试**：host-contract 覆盖六种合法键与非法键；client-render 新增图标选择器、装饰层插入顺序
+  `icon→pin→note→model`、清除图标、图标文件与内联几何一致性断言；全套 **ALL PASSED**。
+
+### v4.0.0（入口迁移 + 面板重设计，取代 4.1 的槽位方案）
+
+- **移除设置页入口**：不再注册 `settings.section` / `settings.section.icon`，客户端槽位只剩
+  `main`（keyed `workspace-toolkit`）与 `contextMenu.icon`。设置页里不再出现本插件。
+- **新增表头入口**：装饰层在 `[class*="_sectionHeader"]` 内、`[class*="_searchSlot"]` **之前**追加
+  `button[data-wtk="panel-entry"]`（28×28，插件图标，label 走 `panel.entry`），点击 `ctx.layout.selectPanel('workspace-toolkit')`。
+  收起态（rail，无 searchSlot）不插入；卸载时随其它 `[data-wtk]` 节点一并移除。
+- **面板重设计**：`main` 面板拆为三个标签页：
+  1. `workspaces`：主从布局。左侧搜索框 + 工作区列表（`button[data-wtk-pick]`），右侧只渲染当前工作区
+     `WorkspaceDetail`（`section[data-wtk-ws]`）：模型（目录下拉 / 自定义厂商+模型）、备注、图标、颜色、置顶、用量。
+  2. `providers`：原设置页的自定义供应商 CRUD 与连通性测试。
+  3. `usage`：全局汇总卡片 + 按工作区表格。
+  焦点通道（右键菜单「工作区配置」）切到 `workspaces` 标签并选中目标工作区，`useFocusEffect` 滚动/高亮。
+- **视觉**：改用 loong-claw 式编辑排版：等宽大写 kicker（`01 / MODEL`、`02 / APPEARANCE`、`03 / USAGE`）、
+  细边框、下划线标签页、扁平按钮、数字等宽；全部颜色走 `--dsw-alias-*` 主题 token，深浅色自适应。
+  `.wtk-detail` 不再 `overflow:hidden`，避免裁剪颜色气泡。
+- **清理**：客户端删除 `SettingsPage` / `OverviewPage` / `createSettingsIconComponent` / `patchSettings`；
+  面板统一由 `PanelPage` + `createPageComponent(ctx, store, backend, decorator)` 渲染。
+- **测试**：client-render 更新为 2 个注入槽位、面板三标签页、主从选择、模型/备注/图标/颜色/用量、
+  供应商 CRUD 与错误态、空态、表头入口位置与点击打开面板；147 checks failed 0。

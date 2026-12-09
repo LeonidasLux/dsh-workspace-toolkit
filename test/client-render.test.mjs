@@ -429,7 +429,7 @@ function findButtonByText(node, text) {
 
 const source = fs.readFileSync(clientPath, 'utf8')
 const exportLine = '    module.exports = { name: PKG_ID, inject: inject, apply: apply }'
-const internalsLine = '    module.exports = { name: PKG_ID, inject: inject, apply: apply, __internals: { createStore: createStore, createBackend: createBackend, createDecorator: createDecorator, createPageComponent: createPageComponent, createSettingsIconComponent: createSettingsIconComponent, workspaceMenuActions: workspaceMenuActions, STYLE_TEXT: STYLE_TEXT, formatCompact: formatCompact, formatInt: formatInt, isSafeColor: isSafeColor, ZH: ZH, EN: EN } }'
+const internalsLine = '    module.exports = { name: PKG_ID, inject: inject, apply: apply, __internals: { createStore: createStore, createBackend: createBackend, createDecorator: createDecorator, createPageComponent: createPageComponent, workspaceMenuActions: workspaceMenuActions, STYLE_TEXT: STYLE_TEXT, formatCompact: formatCompact, formatInt: formatInt, isSafeColor: isSafeColor, WORKSPACE_ICON_GROUPS: WORKSPACE_ICON_GROUPS, WORKSPACE_ICON_KEYS: WORKSPACE_ICON_KEYS, ZH: ZH, EN: EN } }'
 check('client.js has the expected export line', source.includes(exportLine))
 
 let captured = null
@@ -461,11 +461,23 @@ check('locale json zh/en keys are paired', zhJsonKeys.join('|') === enJsonKeys.j
 check('inline ZH/EN keys are paired', Object.keys(zh).join('|') === Object.keys(en).join('|'))
 check('locale json carries every inline key', Object.keys(zh).every((key) => zhJson[key] !== undefined && enJson[key] !== undefined))
 
+const iconDir = path.join(root, 'icons')
+const iconFiles = fs.readdirSync(iconDir).filter((name) => name.endsWith('.svg')).sort()
+const iconKeys = internals.WORKSPACE_ICON_KEYS
+check('icons ship the built-in set', iconFiles.join(',') === iconKeys.map((key) => key + '.svg').sort().join(','), iconFiles.join(','))
+iconKeys.forEach((key) => {
+  const group = internals.WORKSPACE_ICON_GROUPS.find((entry) => entry.key === key)
+  const file = fs.readFileSync(path.join(iconDir, key + '.svg'), 'utf8')
+  const attrsMatch = group.shapes.every((shape) => Object.keys(shape[1]).every((name) => file.includes(name + '="' + shape[1][name] + '"')))
+  check('icon file matches inline geometry: ' + key, file.includes('viewBox="' + group.viewBox + '"') && attrsMatch)
+})
+
 const usedKeys = new Set()
 const keyRe = /\bt\('([a-zA-Z0-9_.]+)'/g
 let keyMatch = keyRe.exec(source)
 while (keyMatch) { usedKeys.add(keyMatch[1]); keyMatch = keyRe.exec(source) }
 ;['tokens.input', 'tokens.output', 'tokens.total', 'tokens.cacheRead', 'tokens.cacheWrite', 'tokens.reasoning', 'tokens.sessions'].forEach((key) => usedKeys.add(key))
+;['icon.github', 'icon.gerrit', 'icon.gitlab', 'icon.dsh', 'icon.openSource', 'icon.company'].forEach((key) => usedKeys.add(key))
 const missingKeys = [...usedKeys].filter((key) => typeof zh[key] !== 'string' || typeof en[key] !== 'string')
 check('all t() keys exist in zh and en', missingKeys.length === 0, missingKeys.join(','))
 
@@ -492,6 +504,7 @@ const SNAPSHOT = {
       pinned: true,
       note: '核心',
       color: '#2fb67c',
+      icon: 'github',
       model: { provider: 'deepseek', model: 'deepseek-chat' },
       usage: { inputTokens: 800, outputTokens: 200, totalTokens: 1234, cacheReadTokens: 234, cacheWriteTokens: 0, reasoningTokens: 0, sessions: 3 },
       sessionCount: 3,
@@ -503,6 +516,7 @@ const SNAPSHOT = {
       pinned: false,
       note: '',
       color: '',
+      icon: '',
       model: null,
       usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, sessions: 0 },
       sessionCount: 0,
@@ -615,6 +629,7 @@ const sessionStatus = {
     return () => { sessionStatusListeners.delete(listener) }
   },
 }
+const panelOpens = []
 const applyCtx = {
   effect(fn) {
     const cleanup = fn()
@@ -636,7 +651,7 @@ const applyCtx = {
       return () => {}
     },
   },
-  layout: { selectPanel() {} },
+  layout: { selectPanel(id) { panelOpens.push(id) } },
   contextMenus: {
     register(input) { menuRegistrations.push(input); return () => {} },
   },
@@ -645,15 +660,13 @@ const applyCtx = {
 
 exported.apply(applyCtx)
 
-check('apply injects exactly 4 slots', injected.length === 4, injected.join(','))
-check('apply injects the documented slots', injected.join(',') === 'settings.section,settings.section.icon,main,contextMenu.icon')
-check('apply no longer injects sidebar.footer.action', injected.every((name) => name !== 'sidebar.footer.action'))
+check('apply injects exactly 2 slots', injected.length === 2, injected.join(','))
+check('apply injects the documented slots', injected.join(',') === 'main,contextMenu.icon')
+check('apply no longer injects settings sections', injected.every((name) => name !== 'settings.section' && name !== 'settings.section.icon'))
 const registeredNames = registered.map((options) => options.name)
-check('apply registers 3 slot entries', registered.length === 3, registeredNames.join(','))
+check('apply registers the main keyed slot entry', registered.length === 1, registeredNames.join(','))
 check('no sidebar.workspaces registration', registeredNames.every((name) => name !== 'sidebar.workspaces'))
-const sectionEntry = registered.find((options) => options.name === 'settings.section')
 const mainEntry = registered.find((options) => options.name === 'main')
-check('settings.section id/order', sectionEntry && sectionEntry.id === 'workspace-toolkit' && sectionEntry.order === 60)
 check('main keyed slot', mainEntry && mainEntry.key === 'workspace-toolkit')
 check('apply registers effects (ctx.effect used)', cleanups.length >= 3)
 
@@ -714,46 +727,94 @@ async function runBackendChecks() {
   const call = fetchCalls[before]
   const body = call && call.options && call.options.body ? JSON.parse(call.options.body) : null
   check('patchMeta posts /meta body', call.url === '/workspace-toolkit/meta' && body && body.workspaceId === 'ws-a' && body.patch.note === 'x')
-  await backend.patchSettings({ showSidebarEntry: false })
-  const settingsCall = fetchCalls[fetchCalls.length - 1]
-  check('patchSettings posts /settings body', settingsCall.url === '/workspace-toolkit/settings' && JSON.parse(settingsCall.options.body).patch.showSidebarEntry === false)
   check('post response applies snapshot', store.get().snapshot && store.get().snapshot.ok === true)
 }
 await runBackendChecks()
 
 store.set({ phase: 'ready', error: '', snapshot: SNAPSHOT })
 
-// ------------------------------------------------------------ settings 页渲染
+// ------------------------------------------------------------ 面板渲染（main keyed slot）
 
 const decoratorStub = { expandAll() {}, collapseAll() {} }
-const SettingsPage = internals.createPageComponent(applyCtx, store, backend, decoratorStub, 'settings')
-const settingsHost = render(SettingsPage, { t }, doc)
-const settingsText = settingsHost.textContent
-check('settings page renders title', settingsText.includes('工作区工具箱'))
-check('settings page renders workspace title', settingsText.includes('主项目'))
-check('settings page renders note in parentheses', settingsText.includes('（核心）'))
-check('settings page renders token chips', settingsText.includes('合计 1,234'))
-check('settings page renders sessions chip', settingsText.includes('会话数 3'))
-check('settings page renders model option', settingsText.includes('DeepSeek Chat'))
-check('settings page no longer renders sidebar entry switch', settingsHost.querySelectorAll('[role="switch"]').length === 0 && !settingsText.includes('在左侧边栏显示'))
-check('settings page renders color swatches', settingsHost.querySelectorAll('button[class*="wtk-swatch"]').length === 16)
-check('settings page renders pin-to-front for pinned workspace', findButtonByText(settingsHost, '置顶到最前') !== null)
+const PanelPage = internals.createPageComponent(applyCtx, store, backend, decoratorStub)
+const panelHost = render(PanelPage, { t }, doc)
+const panelText = panelHost.textContent
+check('panel renders title', panelText.includes('工作区工具箱'))
+check('panel renders kicker', panelText.includes('WORKSPACE TOOLKIT'))
+check('panel renders three tabs', panelHost.querySelectorAll('[data-wtk-tab]').length === 3)
+check('panel defaults to the workspaces tab', panelHost.querySelector('[data-wtk-tab="workspaces"]').getAttribute('data-active') === 'true')
+check('panel fills native main area with its own scroller', panelHost.querySelectorAll('[class*="wtk-root"]').length === 1 && panelHost.querySelectorAll('[class*="wtk-scroll"]').length === 1)
+check('panel renders workspace list', panelHost.querySelectorAll('[data-wtk-pick]').length === 2)
+check('panel selects the first workspace', panelHost.querySelector('[data-wtk-pick="ws-a"]').getAttribute('data-active') === 'true')
+let detailBlock = panelHost.querySelector('[data-wtk-ws="ws-a"]')
+check('detail renders the selected workspace', detailBlock !== null && detailBlock.textContent.includes('主项目') && detailBlock.textContent.includes('/tmp/a'))
+check('detail renders the note input value', detailBlock.querySelector('[data-wtk-field="note"]').getAttribute('value') === '核心')
+check('detail renders the model select value', detailBlock.querySelector('[data-wtk-field="model"]').getAttribute('value') === 'm:deepseek/deepseek-chat')
+check('detail renders token chips', detailBlock.textContent.includes('合计 1,234') && detailBlock.textContent.includes('会话数 3'))
+check('detail renders icon choices', detailBlock.querySelectorAll('button[class*="wtk-icon-choice"]').length === 7)
+check('detail marks the current workspace icon', detailBlock.querySelector('button[data-active="true"][title="GitHub"]') !== null)
+const detailIcon = detailBlock.querySelector('[class*="wtk-ws-icon"]')
+check('detail renders the workspace icon glyph', detailIcon !== null && detailIcon.querySelectorAll('svg').length === 1)
+const detailSwatches = detailBlock.querySelectorAll('button[class*="wtk-swatch"]')
+check('detail renders 8 preset swatches + custom', detailSwatches.length === 9)
+check('detail has no color text input', detailBlock.querySelector('[data-wtk-field="color-input"]') === null)
+check('detail renders pin-to-front for pinned workspace', findButtonByText(detailBlock, '置顶到最前') !== null)
+
+const customSwatch = detailBlock.querySelector('button[data-wtk-swatch="custom"]')
+check('custom color swatch uses the conic style', customSwatch !== null && customSwatch.className.includes('wtk-swatch-custom'))
+customSwatch.click()
+await settle(2)
+let colorPop = panelHost.querySelector('[data-wtk-field="color-pop"]')
+check('custom swatch opens the rgb picker bubble', colorPop !== null && colorPop.querySelectorAll('input[type="range"]').length === 3)
+colorPop.querySelector('input[data-wtk-channel="r"]').__listeners.onChange({ target: { value: '18' } })
+await settle(2)
+colorPop = panelHost.querySelector('[data-wtk-field="color-pop"]')
+check('rgb picker preview tracks the sliders', colorPop.textContent.includes('#12b67c'))
+colorPop.querySelector('button[data-wtk-apply="true"]').click()
+await settle(3)
+check('rgb picker apply posts the hex color', fetchCalls.some((call) => call.url === '/workspace-toolkit/meta' && JSON.parse(call.options.body).patch.color === '#12b67c'))
+check('rgb picker closes after apply', panelHost.querySelector('[data-wtk-field="color-pop"]') === null)
+
+panelHost.querySelector('[data-wtk-ws="ws-a"]').querySelector('button[title="开源项目"]').click()
+await settle(2)
+check('icon choice posts an icon patch', fetchCalls.some((call) => call.url === '/workspace-toolkit/meta' && call.options && JSON.parse(call.options.body).patch.icon === 'open-source'))
+panelHost.querySelector('[data-wtk-ws="ws-a"]').querySelector('button[title="GitHub"]').click()
+await settle(2)
+check('clicking the active icon clears it', fetchCalls.some((call) => call.url === '/workspace-toolkit/meta' && call.options && JSON.parse(call.options.body).patch.icon === ''))
+
+panelHost.querySelector('[data-wtk-pick="ws-b"]').click()
+await settle(2)
+detailBlock = panelHost.querySelector('[data-wtk-ws="ws-b"]')
+check('picking another workspace swaps the detail', detailBlock !== null && detailBlock.textContent.includes('旁支') && panelHost.querySelectorAll('[data-wtk-ws]').length === 1)
+check('unconfigured workspace follows the current model', detailBlock.querySelector('[data-wtk-field="model"]').getAttribute('value') === 'follow')
+
+// ------------------------------------------------------------ 用量标签页
+
+panelHost.querySelector('[data-wtk-tab="usage"]').click()
+await settle(2)
+const usageText = panelHost.textContent
+check('usage tab renders summary', usageText.includes('全局汇总'))
+check('usage tab renders compact total', usageText.includes('1.2k'))
+check('usage tab renders model cell', usageText.includes('deepseek/deepseek-chat'))
+check('usage tab renders table total row', usageText.includes('合计'))
+check('usage tab renders six columns', panelHost.querySelectorAll('th').length === 6)
 
 // ------------------------------------------------------------ 自定义供应商 UI
 
+panelHost.querySelector('[data-wtk-tab="providers"]').click()
 await settle(10)
-const providersCard = settingsHost.querySelector('[data-wtk-providers="true"]')
-check('settings page renders providers card', providersCard !== null)
-check('settings page renders provider row', settingsHost.querySelectorAll('[data-provider="co-claw"]').length === 1)
+const providersCard = panelHost.querySelector('[data-wtk-providers="true"]')
+check('providers tab renders the provider section', providersCard !== null)
+check('providers tab renders provider row', panelHost.querySelectorAll('[data-provider="co-claw"]').length === 1)
 check('provider row shows display name + route', providersCard.textContent.includes('Co-Claw (公司 MaaS)') && providersCard.textContent.includes('co-claw'))
 const keyDot = providersCard.querySelector('[data-on="true"]')
 check('provider key dot reflects configured key', keyDot !== null && (keyDot.getAttribute('title') || '').indexOf('CO_CLAW_API_KEY') >= 0)
 check('provider row shows models count and api chip', providersCard.textContent.includes('1 个模型') && providersCard.textContent.includes('OpenAI Chat Completions'))
 
-let providerBlock = settingsHost.querySelector('[data-provider="co-claw"]')
+let providerBlock = panelHost.querySelector('[data-provider="co-claw"]')
 providerBlock.querySelector('[data-provider-edit="true"]').click()
 await settle(4)
-providerBlock = settingsHost.querySelector('[data-provider="co-claw"]')
+providerBlock = panelHost.querySelector('[data-provider="co-claw"]')
 check('edit opens inline provider form', providerBlock.querySelector('[data-wtk-provider-form="true"]') !== null)
 check('form renders header rows from snapshot', providerBlock.querySelectorAll('[data-provider-header-row="true"]').length === 2)
 check('form renders model row from snapshot', providerBlock.querySelectorAll('[data-provider-model-row="true"]').length === 1)
@@ -762,7 +823,7 @@ check('route input is locked while editing', routeInput && routeInput.getAttribu
 const beforeProviders = fetchCalls.length
 providerBlock.querySelector('[data-provider-add-header="true"]').click()
 await settle(3)
-providerBlock = settingsHost.querySelector('[data-provider="co-claw"]')
+providerBlock = panelHost.querySelector('[data-provider="co-claw"]')
 check('adding header row grows form', providerBlock.querySelectorAll('[data-provider-header-row="true"]').length === 3)
 providerBlock.querySelector('[data-provider-save="true"]').click()
 await settle(8)
@@ -770,91 +831,63 @@ const saveCalls = fetchCalls.slice(beforeProviders).filter((call) => call.url ==
 const saveCall = saveCalls[0]
 check('save posts /providers exactly once', saveCalls.length === 1)
 check('save body has route and patch headers/models', !!saveCall && saveCall.body.route === 'co-claw' && saveCall.body.patch.headers['X-Emp-No'] === '0000000000' && saveCall.body.patch.headers['X-UAC-APP-ID'] === '1234567890' && saveCall.body.patch.models[0].id === 'co-claw' && saveCall.body.patch.models[0].contextWindow === 256000)
-check('save feedback shown', settingsHost.textContent.includes('已保存，模型目录稍后刷新'))
+check('save feedback shown', panelHost.textContent.includes('已保存，模型目录稍后刷新'))
 
-providerBlock = settingsHost.querySelector('[data-provider="co-claw"]')
+providerBlock = panelHost.querySelector('[data-provider="co-claw"]')
 const beforeTest = fetchCalls.length
 providerBlock.querySelector('[data-provider-test="true"]').click()
 await settle(8)
 const testCall = fetchCalls.slice(beforeTest).find((call) => call.url === '/workspace-toolkit/providers/test')
 check('test posts /providers/test with first model', !!testCall && testCall.body.route === 'co-claw' && testCall.body.model === 'co-claw')
-check('test renders detail line', settingsHost.textContent.includes('HTTP 200 · 812ms · model=DeepSeek-V4-Flash-0731'))
+check('test renders detail line', panelHost.textContent.includes('HTTP 200 · 812ms · model=DeepSeek-V4-Flash-0731'))
 
-providerBlock = settingsHost.querySelector('[data-provider="co-claw"]')
+providerBlock = panelHost.querySelector('[data-provider="co-claw"]')
 providerBlock.querySelector('[data-provider-delete="true"]').click()
 await settle(3)
-providerBlock = settingsHost.querySelector('[data-provider="co-claw"]')
+providerBlock = panelHost.querySelector('[data-provider="co-claw"]')
 check('delete asks for inline confirmation', providerBlock.querySelector('[data-provider-confirm-delete="true"]') !== null && providerBlock.querySelector('[data-provider-delete="true"]') === null)
 const beforeDelete = fetchCalls.length
 providerBlock.querySelector('[data-provider-confirm-delete="true"]').click()
 await settle(8)
 const deleteCall = fetchCalls.slice(beforeDelete).find((call) => call.url === '/workspace-toolkit/providers' && call.options.method === 'POST')
 check('delete posts patch.delete=true', !!deleteCall && deleteCall.body.route === 'co-claw' && deleteCall.body.patch.delete === true)
-check('delete feedback + row removed', settingsHost.textContent.includes('已删除，模型目录稍后刷新') && settingsHost.querySelectorAll('[data-provider="co-claw"]').length === 0)
+check('delete feedback + row removed', panelHost.textContent.includes('已删除，模型目录稍后刷新') && panelHost.querySelectorAll('[data-provider="co-claw"]').length === 0)
 
 const beforeInvalid = fetchCalls.length
-settingsHost.querySelector('[data-provider-add="true"]').click()
+panelHost.querySelector('[data-provider-add="true"]').click()
 await settle(3)
-const newForm = settingsHost.querySelector('[data-wtk-provider-form="true"]')
+const newForm = panelHost.querySelector('[data-wtk-provider-form="true"]')
 check('add provider opens empty form', newForm !== null && newForm.querySelectorAll('[data-provider-model-row="true"]').length === 1)
 newForm.querySelector('[data-provider-save="true"]').click()
 await settle(3)
 const invalidPosts = fetchCalls.slice(beforeInvalid).filter((call) => call.url === '/workspace-toolkit/providers' && call.options.method === 'POST').length
-check('invalid form blocks request and shows validation', invalidPosts === 0 && settingsHost.textContent.indexOf('请填写合法的供应商 ID') >= 0)
+check('invalid form blocks request and shows validation', invalidPosts === 0 && panelHost.textContent.indexOf('请填写合法的供应商 ID') >= 0)
 
 SNAPSHOT.customProviders = { available: false, entryId: 'llm-pi-ai', providers: [] }
 store.set({ phase: 'ready', error: '', snapshot: SNAPSHOT })
 await settle(6)
-check('unavailable provider UI renders disabled notice', settingsHost.textContent.includes('当前宿主未提供 configEditor 服务') && settingsHost.querySelector('[data-provider-add="true"]') === null)
+check('unavailable provider UI renders disabled notice', panelHost.textContent.includes('当前宿主未提供 configEditor 服务') && panelHost.querySelector('[data-provider-add="true"]') === null)
 
-// ------------------------------------------------------------ overview 页渲染
+// ------------------------------------------------------------ 空数据降级
 
-const OverviewPage = internals.createPageComponent(applyCtx, store, backend, decoratorStub, 'overview')
-const overviewHost = render(OverviewPage, { t }, doc)
-const overviewText = overviewHost.textContent
-check('overview page renders summary', overviewText.includes('全局汇总'))
-check('overview page renders compact total', overviewText.includes('1.2k'))
-check('overview page renders model cell', overviewText.includes('deepseek/deepseek-chat'))
-check('overview page renders table total row', overviewText.includes('合计'))
-check('overview page renders refresh button', findButtonByText(overviewHost, '刷新') !== null)
-const expandButton = findButtonByText(overviewHost, '展开全部')
-const collapseButton = findButtonByText(overviewHost, '收起全部')
-check('overview page renders expand/collapse buttons', expandButton !== null && collapseButton !== null)
-check('overview page renders workspace settings rows', overviewHost.querySelectorAll('[data-wtk-ws]').length === 2)
-check('overview page renders focusable note input', overviewHost.querySelectorAll('[data-wtk-field="note"]').length === 2)
-check('overview page renders focusable model select', overviewHost.querySelectorAll('[data-wtk-field="model"]').length === 2)
-check('panel fills native main area with its own scroller', overviewHost.querySelectorAll('[class*="wtk-root"]').length === 1 && overviewHost.querySelectorAll('[class*="wtk-scroll"]').length === 1)
-check('settings page host does not constrain height', settingsHost.querySelector('[class*="wtk-root"]').getAttribute('data-inline') === 'true')
+const emptySnapshot = Object.assign({}, SNAPSHOT, { workspaces: [], usageAt: null })
+store.set({ phase: 'ready', error: '', snapshot: emptySnapshot })
+const emptyPanel = render(PanelPage, { t }, doc)
+check('empty panel shows the empty workspace state', emptyPanel.textContent.includes('还没有工作区。'))
+check('empty panel shows the pick hint', emptyPanel.textContent.includes('从左侧选择一个工作区进行配置。'))
 
 let expandCalls = 0
 let collapseCalls = 0
 decoratorStub.expandAll = () => { expandCalls += 1 }
 decoratorStub.collapseAll = () => { collapseCalls += 1 }
 {
-  const host = render(OverviewPage, { t }, doc)
+  const host = render(PanelPage, { t }, doc)
   const button = findButtonByText(host, '展开全部')
   if (button) button.click()
-  check('overview expand button calls decorator', expandCalls === 1)
+  check('panel expand button calls decorator', expandCalls === 1)
   const collapse = findButtonByText(host, '收起全部')
   if (collapse) collapse.click()
-  check('overview collapse button calls decorator', collapseCalls === 1)
-}
-
-// ------------------------------------------------------------ 空数据降级
-
-const emptySnapshot = Object.assign({}, SNAPSHOT, { workspaces: [], usageAt: null })
-store.set({ phase: 'ready', error: '', snapshot: emptySnapshot })
-const emptySettings = render(SettingsPage, { t }, doc)
-check('settings empty state', emptySettings.textContent.includes('还没有工作区。'))
-const emptyOverview = render(OverviewPage, { t }, doc)
-check('overview empty state', emptyOverview.textContent.includes('还没有工作区。'))
-
-// ------------------------------------------------------------ 设置图标
-
-const SettingsIcon = internals.createSettingsIconComponent()
-{
-  const host = render(SettingsIcon, { size: 16, active: true }, doc)
-  check('settings icon renders svg', host.querySelectorAll('svg').length === 1)
+  check('panel collapse button calls decorator', collapseCalls === 1)
 }
 
 // ------------------------------------------------------------ 装饰层（假原生树）
@@ -866,6 +899,13 @@ const listArea = nativeDoc.createElement('div')
 listArea.setAttribute('class', 'NSkPbW_listArea')
 const header = nativeDoc.createElement('div')
 header.setAttribute('class', 'NSkPbW_sectionHeader')
+const sectionLabel = nativeDoc.createElement('span')
+sectionLabel.setAttribute('class', 'NSkPbW_sectionLabel')
+sectionLabel.textContent = '工作区'
+header.appendChild(sectionLabel)
+const searchSlot = nativeDoc.createElement('div')
+searchSlot.setAttribute('class', 'NSkPbW_searchSlot')
+header.appendChild(searchSlot)
 const headerActions = nativeDoc.createElement('span')
 headerActions.setAttribute('class', 'NSkPbW_headerActions')
 header.appendChild(headerActions)
@@ -884,6 +924,10 @@ function makeRow(id, expanded) {
     clickCounts[id] = (clickCounts[id] || 0) + 1
     row.setAttribute('aria-expanded', row.getAttribute('aria-expanded') === 'true' ? 'false' : 'true')
   }
+  const folder = nativeDoc.createElement('span')
+  folder.setAttribute('class', 'wh7htW_slot wh7htW_folder')
+  folder.appendChild(nativeDoc.createElementNS('http://www.w3.org/2000/svg', 'svg'))
+  row.appendChild(folder)
   const projectText = nativeDoc.createElement('span')
   projectText.setAttribute('class', 'wh7htW_projectText')
   const title = nativeDoc.createElement('span')
@@ -914,6 +958,9 @@ function spansFor(id) {
 }
 
 decorator.decorateNow()
+const folderSlot = nativeRows['ws-a'].querySelector('[class*="_folder"]')
+check('decorator mounts the icon inside the native folder slot', folderSlot.querySelectorAll('span[data-wtk="icon"]').length === 1)
+check('decorator icon span has svg and label', folderSlot.querySelector('span[data-wtk="icon"]').querySelectorAll('svg').length === 1 && folderSlot.querySelector('span[data-wtk="icon"]').getAttribute('title') === 'GitHub')
 check('decorator appends pin span for pinned workspace', nativeRows['ws-a'].querySelectorAll('span[data-wtk="pin"]').length === 1)
 check('decorator pin span has svg and title', nativeRows['ws-a'].querySelector('span[data-wtk="pin"]').querySelectorAll('svg').length === 1 && nativeRows['ws-a'].querySelector('span[data-wtk="pin"]').getAttribute('title') === '已置顶')
 check('decorator appends note span', nativeRows['ws-a'].querySelectorAll('span[data-wtk="note"]').length === 1)
@@ -921,38 +968,49 @@ check('decorator note text', nativeRows['ws-a'].querySelector('span[data-wtk="no
 check('decorator never appends tokens span', nativeRows['ws-a'].querySelectorAll('span[data-wtk="tokens"]').length === 0)
 check('decorator model span uses model display name', nativeRows['ws-a'].querySelector('span[data-wtk="model"]').textContent === 'DeepSeek Ch…')
 const decoKinds = nativeRows['ws-a'].querySelectorAll('[data-wtk]').map((node) => node.getAttribute('data-wtk')).join(',')
-check('decorator order pin→note→model', decoKinds === 'pin,note,model', decoKinds)
+check('decorator order icon→pin→note→model', decoKinds === 'icon,pin,note,model', decoKinds)
 check('decorator has no token chip style', !internals.STYLE_TEXT.includes('span[data-wtk="tokens"]{'))
 check('decorator pin style present', internals.STYLE_TEXT.includes('span[data-wtk="pin"]{'))
 check('decorator adds toggle-all button', header.querySelectorAll('button[data-wtk="toggle-all"]').length === 1)
+const entryButton = header.querySelector('button[data-wtk="panel-entry"]')
+check('decorator adds the panel entry button', entryButton !== null && entryButton.querySelectorAll('svg').length === 1)
+check('panel entry has locale label', entryButton.getAttribute('aria-label') === '工作区工具箱' && entryButton.getAttribute('title') === '工作区工具箱')
+check('panel entry sits left of the search slot', header.children.indexOf(entryButton) === header.children.indexOf(searchSlot) - 1)
+entryButton.click()
+check('panel entry opens the main panel', panelOpens.length === 1 && panelOpens[0] === 'workspace-toolkit')
 check('decorator leaves empty row untouched', spansFor('ws-b').length === 0)
 const styleTag = nativeDoc.querySelectorAll('style[data-wtk="styles"]')
 check('decorator owns one style tag', styleTag.length === 1)
 check('decorator color rule for ws-a', ((styleTag[0] && styleTag[0].textContent) || '').includes('[data-row-key="workspace:ws-a"] [class*="_title"]{color:#2fb67c;}'))
-check('decorator no duplicate color rule', ((styleTag[0] && styleTag[0].textContent) || '').split('workspace:ws-a').length === 2)
+check('decorator hides the native folder svg', ((styleTag[0] && styleTag[0].textContent) || '').includes('[data-row-key="workspace:ws-a"] [class*="_folder"]>svg{display:none;}'))
+check('unconfigured workspace keeps its native folder svg', !((styleTag[0] && styleTag[0].textContent) || '').includes('workspace:ws-b"] [class*="_folder"]'))
+check('decorator no duplicate color rule', ((styleTag[0] && styleTag[0].textContent) || '').split('[data-row-key="workspace:ws-a"] [class*="_title"]{color:#2fb67c;}').length === 2)
 
 decorator.decorateNow()
-check('decorate twice keeps 3 spans', spansFor('ws-a').length === 3)
+check('decorate twice keeps 4 spans', spansFor('ws-a').length === 4)
 check('decorate twice keeps one toggle button', header.querySelectorAll('button[data-wtk="toggle-all"]').length === 1)
+check('decorate twice keeps one panel entry', header.querySelectorAll('button[data-wtk="panel-entry"]').length === 1)
 
 decoStore.set({
   phase: 'ready',
   error: '',
   snapshot: Object.assign({}, SNAPSHOT, {
-    workspaces: [Object.assign({}, SNAPSHOT.workspaces[0], { note: '新核心' }), Object.assign({}, SNAPSHOT.workspaces[1], { usage: { inputTokens: 0, outputTokens: 0, totalTokens: 2000, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, sessions: 1 } })],
+    workspaces: [Object.assign({}, SNAPSHOT.workspaces[0], { note: '新核心', icon: 'gitlab' }), Object.assign({}, SNAPSHOT.workspaces[1], { usage: { inputTokens: 0, outputTokens: 0, totalTokens: 2000, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, sessions: 1 } })],
   }),
 })
 decorator.decorateNow()
 check('decorator updates note text in place', nativeRows['ws-a'].querySelector('span[data-wtk="note"]').textContent === '（新核心）')
+const swappedIcon = nativeRows['ws-a'].querySelector('span[data-wtk="icon"]')
+check('decorator swaps the icon in place', nativeRows['ws-a'].querySelectorAll('span[data-wtk="icon"]').length === 1 && swappedIcon.getAttribute('data-wtk-icon') === 'gitlab' && swappedIcon.getAttribute('title') === 'GitLab')
 check('decorator keeps no tokens span after usage update', nativeRows['ws-b'].querySelectorAll('span[data-wtk="tokens"]').length === 0)
-check('decorator still 3 spans after update', spansFor('ws-a').length === 3)
-check('decorator still one color rule', nativeDoc.querySelector('style[data-wtk="styles"]').textContent.split('workspace:ws-a').length === 2)
+check('decorator still 4 spans after update', spansFor('ws-a').length === 4)
+check('decorator still one color rule', nativeDoc.querySelector('style[data-wtk="styles"]').textContent.split('[data-row-key="workspace:ws-a"] [class*="_title"]{color:#2fb67c;}').length === 2)
 
 decoStore.set({
   phase: 'ready',
   error: '',
   snapshot: Object.assign({}, SNAPSHOT, {
-    workspaces: [Object.assign({}, SNAPSHOT.workspaces[0], { note: '', color: '', model: null, pinned: false, usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, sessions: 0 } }), SNAPSHOT.workspaces[1]],
+    workspaces: [Object.assign({}, SNAPSHOT.workspaces[0], { note: '', color: '', icon: '', model: null, pinned: false, usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, sessions: 0 } }), SNAPSHOT.workspaces[1]],
   }),
 })
 decorator.decorateNow()

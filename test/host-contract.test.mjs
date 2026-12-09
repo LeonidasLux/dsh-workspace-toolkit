@@ -185,6 +185,7 @@ const base = await snapshot()
 assert(base.status === undefined && base.ok === true && base.version === 2, 'GET /snapshot returns ok, version 2')
 assert(base.workspaces.length === 3, 'snapshot lists 3 workspaces')
 assert(base.workspaces.every((workspace) => workspace.model === null), 'workspace model defaults to null (follow current)')
+assert(base.workspaces.every((workspace) => workspace.icon === ''), 'workspace icon defaults to empty')
 assert(base.defaultModel.provider === 'deepseek-official', 'snapshot exposes default model')
 assert(base.models.providers.length === 2 && base.models.providers[1].models[0].id === 'acme-large', 'snapshot exposes provider/model catalog')
 assert(base.settings.showSidebarEntry === true, 'sidebar entry shown by default')
@@ -201,10 +202,10 @@ assert(findWs(usageSnap, 'ws-a').sessionCount === 2, 'session count exposed per 
 assert(findWs(usageSnap, 'ws-b').usage.totalTokens === 0, 'workspace without sessions has zero usage')
 
 // 4. meta: model / note / color validation ------------------------------
-const setModel = await call('/workspace-toolkit/meta', jsonBody({ workspaceId: 'ws-a', patch: { model: { provider: 'acme', model: 'acme-large' }, note: '备注测试', color: '#3b82f6' } }))
+const setModel = await call('/workspace-toolkit/meta', jsonBody({ workspaceId: 'ws-a', patch: { model: { provider: 'acme', model: 'acme-large' }, note: '备注测试', color: '#3b82f6', icon: 'github' } }))
 assert(setModel.status === 200 && setModel.json.ok === true, 'POST /meta single accepted')
 const wsASet = findWs(setModel.json, 'ws-a')
-assert(wsASet.model.model === 'acme-large' && wsASet.note === '备注测试' && wsASet.color === '#3b82f6', 'model + note + color persisted and returned in response snapshot')
+assert(wsASet.model.model === 'acme-large' && wsASet.note === '备注测试' && wsASet.color === '#3b82f6' && wsASet.icon === 'github', 'model + note + color + icon persisted and returned in response snapshot')
 
 await call('/workspace-toolkit/meta', jsonBody({ workspaceId: 'ws-b', patch: { color: 'red', note: 'x'.repeat(300) + '\nline2' } }))
 const wsB = findWs(await snapshot(), 'ws-b')
@@ -212,6 +213,12 @@ assert(wsB.color === '' && wsB.note.length === 120 && !wsB.note.includes('\n'), 
 
 await call('/workspace-toolkit/meta', jsonBody({ workspaceId: 'ws-b', patch: { color: 'rgb(59, 130, 246)' } }))
 assert(findWs(await snapshot(), 'ws-b').color === 'rgb(59, 130, 246)', 'rgb() color accepted')
+for (const icon of ['github', 'gerrit', 'gitlab', 'dsh', 'open-source', 'company']) {
+  await call('/workspace-toolkit/meta', jsonBody({ workspaceId: 'ws-c', patch: { icon } }))
+  assert(findWs(await snapshot(), 'ws-c').icon === icon, 'built-in icon accepted: ' + icon)
+}
+await call('/workspace-toolkit/meta', jsonBody({ workspaceId: 'ws-c', patch: { icon: 'not-an-icon' } }))
+assert(findWs(await snapshot(), 'ws-c').icon === '', 'unknown icon key cleared')
 await call('/workspace-toolkit/meta', jsonBody({ workspaceId: 'ws-b', patch: { model: null } }))
 assert(findWs(await snapshot(), 'ws-b').model === null, 'model null clears override (follow current)')
 
@@ -330,6 +337,7 @@ const raw = JSON.parse(await readFile(PROFILE_DIR + '/plugin-data/workspace-tool
 assert(raw.version === 2, 'store version recorded')
 assert(raw.workspaces['ws-a'].model.model === 'acme-large', 'model stored on disk')
 assert(raw.workspaces['ws-a'].note === 'A', 'note stored on disk')
+assert(raw.workspaces['ws-a'].icon === 'github', 'icon stored on disk')
 assert(Array.isArray(raw.global.pinnedOrder) && raw.global.pinnedOrder.join(',') === 'ws-a', 'pinnedOrder stored on disk')
 assert(raw.global.settings.showSidebarEntry === true, 'global settings stored on disk')
 
