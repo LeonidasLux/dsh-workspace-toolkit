@@ -460,7 +460,7 @@ const exported = captured.factory(moduleRequire)
 const internals = exported.__internals
 
 check('module shape name', exported.name === '@ylhsweet/dsh-workspace-toolkit')
-check('inject list', Array.isArray(exported.inject) && exported.inject.join(',') === 'slots,locale,layout,contextMenus,uiSession')
+check('inject list', Array.isArray(exported.inject) && exported.inject.join(',') === 'slots,locale,layout,contextMenus,uiSession,uiSession.sessionStatus')
 check('apply is exported', typeof exported.apply === 'function')
 check('no sidebar.workspaces registration in client.js', source.indexOf('sidebar.workspaces') === -1)
 
@@ -1166,6 +1166,27 @@ check('session end refreshes the stale snapshot running flag', refreshCount === 
 decorator.dispose()
 check('decorator dispose removes own nodes', nativeDoc.querySelectorAll('[data-wtk]').length === 0)
 check('decorator dispose clears style tag', nativeDoc.querySelectorAll('style[data-wtk="styles"]').length === 0)
+
+// ------------------------------------------------------------ 缺少 sessionStatus 注入时装饰仍要完成
+
+const throwingCtx = Object.assign({}, applyCtx, {
+  uiSession: Object.defineProperty({}, 'sessionStatus', {
+    get() { throw new Error('cannot get property "uiSession.sessionStatus" without inject') },
+  }),
+})
+const fallbackDecorator = internals.createDecorator(throwingCtx, decoStore, decoBackend, t, (label) => reportCalls.push(label), nativeDoc)
+let attachThrew = false
+try {
+  fallbackDecorator.attach()
+} catch (error) {
+  attachThrew = true
+}
+check('attach survives a uiSession.sessionStatus access that throws', attachThrew === false)
+fallbackDecorator.decorateNow()
+const fallbackEntry = header.querySelector('button[data-wtk="panel-entry"]')
+check('decorator still mounts the panel entry without session status', Boolean(fallbackEntry))
+check('decorator still decorates rows without session status', nativeRows['ws-a'].querySelectorAll('span[data-wtk="pin"]').length === 1)
+fallbackDecorator.dispose()
 
 // ------------------------------------------------------------ 清理
 

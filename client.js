@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
     var PANEL_ID = 'workspace-toolkit'
     var STYLE_ID = PKG_ID + ':styles'
     var DECO_STYLE_ID = 'workspace-toolkit:decorator'
-    var inject = ['slots', 'locale', 'layout', 'contextMenus', 'uiSession']
+    var inject = ['slots', 'locale', 'layout', 'contextMenus', 'uiSession', 'uiSession.sessionStatus']
     var module = { exports: {} }
     var React = null
     try {
@@ -2186,9 +2186,18 @@ window.__ModuleLoader__.load({
         }
         return uiSessionRef
       }
+      // DSH 0.2.2-rc.2 起 `uiSession.sessionStatus` 是独立服务，未注入时读取会抛错；
+      // 这里一律降级为「没有实时状态」，绝不让状态读取中断整轮装饰。
+      function sessionStatusOf(service) {
+        try {
+          return (service && service.sessionStatus) || null
+        } catch (error) {
+          return null
+        }
+      }
       function statusSnapshot() {
         var service = uiSessionService()
-        var status = service && service.sessionStatus
+        var status = sessionStatusOf(service)
         if (!status || typeof status.getSnapshot !== 'function') return null
         try {
           return status.getSnapshot()
@@ -2610,6 +2619,13 @@ window.__ModuleLoader__.load({
       }
       function decorateNow() {
         if (disposed) return
+        try {
+          decoratePass()
+        } catch (error) {
+          if (typeof report === 'function') report('decorator.pass', error)
+        }
+      }
+      function decoratePass() {
         ensureObserver()
         var snapshot = store.get().snapshot
         var workspaces = (snapshot && snapshot.workspaces) || []
@@ -2680,7 +2696,7 @@ window.__ModuleLoader__.load({
         scheduleDecorate()
         if (store && typeof store.subscribe === 'function') unsubscribe = store.subscribe(scheduleDecorate)
         var uiSession = uiSessionService()
-        var sessionStatus = uiSession && uiSession.sessionStatus
+        var sessionStatus = sessionStatusOf(uiSession)
         lastRunningKey = runningKey()
         if (sessionStatus && typeof sessionStatus.subscribe === 'function') {
           statusUnsubscribe = sessionStatus.subscribe(onSessionStatus)
@@ -2907,6 +2923,10 @@ window.__ModuleLoader__.load({
             label: label,
             message: String((error && error.stack) || (error && error.message) || error),
           })
+          // 自建路由不可达时上报也会失败，所以同时打到浏览器控制台，便于在无网络证据时排查。
+          if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+            console.warn('[workspace-toolkit] client error:', label, error)
+          }
         } catch (ignored) { /* 忽略诊断自身错误 */ }
       }
       function reportClient() {
