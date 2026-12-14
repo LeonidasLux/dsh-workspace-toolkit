@@ -2291,6 +2291,19 @@ window.__ModuleLoader__.load({
         var key = row.getAttribute('data-row-key') || ''
         return key.indexOf('workspace:') === 0 ? key.slice('workspace:'.length) : ''
       }
+      var unknownRowsKey = ''
+      // 原生列表里出现快照还没有的工作区（通常是刚新建）：请求一次刷新，
+      // 否则这一行拿不到置顶/颜色/备注/图标装饰，右键菜单也只能走降级数据。
+      function noteUnknownRows(ids) {
+        var key = ids.sort().join(',')
+        if (!key) {
+          unknownRowsKey = ''
+          return
+        }
+        if (key === unknownRowsKey) return
+        unknownRowsKey = key
+        scheduleRefresh()
+      }
       function spanFor(container, kind, workspaceId) {
         var selector = '[data-wtk="' + kind + '"][data-wtk-for="' + cssAttrEscape(workspaceId) + '"]'
         return qs(container, selector)
@@ -2649,12 +2662,17 @@ window.__ModuleLoader__.load({
         hiddenOldSet = new Set(showOld ? [] : oldIds)
         syncStyleTag(workspaces, showOld ? [] : oldIds)
         var rows = qsa(d, ROW_SELECTOR)
+        var unknownIds = []
         rows.forEach(function (row) {
           var workspaceId = rowWorkspaceId(row)
           var workspace = byId[workspaceId]
-          if (!workspace) return
+          if (!workspace) {
+            if (workspaceId) unknownIds.push(workspaceId)
+            return
+          }
           decorateRow(row, workspace, snapshot)
         })
+        noteUnknownRows(unknownIds)
         var state = collapseState(visibleRows())
         decorateHeaders(state.expanded > 0)
         syncOldToggle(oldIds.length)
@@ -2831,8 +2849,13 @@ window.__ModuleLoader__.load({
       var workspaceId = target && typeof target.workspaceId === 'string' ? target.workspaceId : ''
       if (!workspaceId) return []
       var snapshot = store.get().snapshot
-      if (snapshot && snapshot.workspaces && !findWorkspace(snapshot, workspaceId)) return []
-      var current = findWorkspace(snapshot, workspaceId) || {}
+      var current = findWorkspace(snapshot, workspaceId)
+      // 刚新建的工作区还没进入客户端快照：菜单项不能因此消失，同时补一次事件驱动的刷新，
+      // 让置顶状态和左侧装饰跟上（快照不轮询，只在挂载/可见性变化/打开面板时拉取）。
+      if (!current) {
+        if (backend && typeof backend.refresh === 'function') backend.refresh(false).catch(function () {})
+        current = {}
+      }
       var workspacePath = target && typeof target.path === 'string' ? target.path : ''
       if (!workspacePath && typeof current.path === 'string') workspacePath = current.path
       var pinned = !!current.pinned

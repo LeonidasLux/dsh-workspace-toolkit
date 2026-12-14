@@ -712,6 +712,18 @@ menuStore.set({ phase: 'ready', error: '', snapshot: SNAPSHOT })
 const menuBackend = { patchMeta: () => Promise.resolve(SNAPSHOT) }
 const unpinnedActions = internals.workspaceMenuActions({}, menuStore, menuBackend, t, { workspaceId: 'ws-b' })
 check('unpinned workspace pin action pins', unpinnedActions[0] && unpinnedActions[0].label === '置顶工作区' && unpinnedActions[0].icon.key === 'workspace.pin')
+// 刚新建、还没进入快照的工作区：菜单不能整体消失，并补一次事件驱动的快照刷新。
+const unknownMenuRefresh = []
+const unknownMenuBackend = {
+  patchMeta: () => Promise.resolve(SNAPSHOT),
+  refresh: () => { unknownMenuRefresh.push('refresh'); return Promise.resolve(SNAPSHOT) },
+}
+const newWorkspaceActions = internals.workspaceMenuActions({}, menuStore, unknownMenuBackend, t, { workspaceId: 'ws-new', path: '/tmp/new' })
+const newWorkspaceIds = newWorkspaceActions.map((action) => action.id).join(',')
+check('menu keeps pin + copy + config for a workspace missing from the snapshot', newWorkspaceIds === 'pin,copyPath,copyRelativePath,config', newWorkspaceIds)
+check('unknown workspace is offered as unpinned', newWorkspaceActions[0] && newWorkspaceActions[0].label === '置顶工作区')
+check('menu requests one snapshot refresh for an unknown workspace', unknownMenuRefresh.length === 1)
+check('menu without a refresh backend still resolves actions', internals.workspaceMenuActions({}, menuStore, menuBackend, t, { workspaceId: 'ws-new', path: '/tmp/new' }).length === 4)
 
 // 复制动作：绝对路径原样写入，相对路径写工作区文件夹名（相对父目录）。
 const navDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
@@ -1029,6 +1041,21 @@ decorator.decorateNow()
 check('decorate twice keeps 4 spans', spansFor('ws-a').length === 4)
 check('decorate twice keeps one toggle button', header.querySelectorAll('button[data-wtk="toggle-all"]').length === 1)
 check('decorate twice keeps one panel entry', header.querySelectorAll('button[data-wtk="panel-entry"]').length === 1)
+
+// 原生列表里出现快照还没有的工作区（刚新建）：装饰层补一次快照刷新，且同一行不重复刷新。
+const unpublishedRow = makeRow('ws-c', false)
+const refreshesBeforeUnknown = refreshCount
+decorator.decorateNow()
+await new Promise((resolve) => setTimeout(resolve, 260))
+check('decorator refreshes the snapshot for a row missing from it', refreshCount === refreshesBeforeUnknown + 1, String(refreshCount - refreshesBeforeUnknown))
+const refreshesAfterUnknown = refreshCount
+decorator.decorateNow()
+await new Promise((resolve) => setTimeout(resolve, 260))
+check('decorator does not refresh twice for the same unknown row', refreshCount === refreshesAfterUnknown)
+check('unknown row stays undecorated until the snapshot has it', spansFor('ws-c').length === 0)
+group.removeChild(unpublishedRow)
+delete nativeRows['ws-c']
+decorator.decorateNow()
 
 decoStore.set({
   phase: 'ready',
