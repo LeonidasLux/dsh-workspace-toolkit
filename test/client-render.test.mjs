@@ -21,9 +21,41 @@ const enPath = path.join(root, 'locale/en.json')
 
 const SELECTOR_RE = /\[([a-zA-Z0-9_:-]+)(?:([*^$]?=)"([^"]*)")?\]/g
 
+// 只支持装饰层实际用到的 :has()：父元素自身带选择器时要求存在满足条件的子元素，
+// 追加在属性后面的 :has() 表示「祖先/自身链上存在满足条件的元素」。
+function matchesHas(el, selector) {
+  const [scope, child] = String(selector).slice(':has('.length, -1).split(/\s*>\s*/)
+  const wanted = child || scope
+  let current = el
+  while (current) {
+    if (matches(current, scope)) {
+      const candidates = child ? (current.children || []) : [current]
+      if (candidates.some((candidate) => matches(candidate, wanted))) return true
+    }
+    current = current.parentNode
+  }
+  return false
+}
+
+// 复合选择器（子选择器之间的部分）按顶层拆分：`:has()` 括号内的 ">" 与 "[...]" 不属于当前元素。
 function parseSelector(selector) {
   return String(selector || '').split(',').map((part) => {
-    const text = part.trim()
+    const segments = []
+    let buffer = ''
+    let depth = 0
+    let brackets = 0
+    for (let i = 0; i < part.length; i += 1) {
+      const ch = part[i]
+      if (ch === '[') brackets += 1
+      else if (ch === ']') brackets -= 1
+      else if (part.startsWith(':has(', i)) { depth += 1; i += 4; buffer += ':has('; continue }
+      else if (depth > 0 && ch === '(') depth += 1
+      else if (depth > 0 && ch === ')') depth -= 1
+      if (depth === 0 && brackets === 0 && ch === '>') { segments.push(buffer); buffer = ''; continue }
+      buffer += ch
+    }
+    segments.push(buffer)
+    const text = segments[segments.length - 1].trim()
     const tagMatch = text.match(/^([a-zA-Z][a-zA-Z0-9-]*)/)
     const attrs = []
     SELECTOR_RE.lastIndex = 0
@@ -32,7 +64,18 @@ function parseSelector(selector) {
       attrs.push({ name: match[1], op: match[2] || '', value: match[3] })
       match = SELECTOR_RE.exec(text)
     }
-    return { tag: tagMatch ? tagMatch[1].toUpperCase() : null, attrs }
+    const has = []
+    let hasDepth = 0
+    let start = -1
+    for (let i = 0; i < text.length; i += 1) {
+      if (text.startsWith(':has(', i)) { hasDepth = 1; start = i; i += 4; continue }
+      if (hasDepth > 0 && text[i] === '(') hasDepth += 1
+      else if (hasDepth > 0 && text[i] === ')') {
+        hasDepth -= 1
+        if (hasDepth === 0) { has.push(text.slice(start, i + 1)); start = -1 }
+      }
+    }
+    return { tag: tagMatch ? tagMatch[1].toUpperCase() : null, attrs, has }
   })
 }
 
@@ -42,6 +85,7 @@ function attrValue(el, name) {
 
 function matchesCompound(el, compound) {
   if (compound.tag && el.tagName !== compound.tag) return false
+  for (const selector of compound.has || []) if (!matchesHas(el, selector)) return false
   for (const attr of compound.attrs) {
     const value = attrValue(el, attr.name)
     if (attr.op === '') {
@@ -67,9 +111,11 @@ function matches(el, selector) {
 class FakeElement {
   constructor(tag) {
     this.tagName = String(tag).toUpperCase()
+    this.nodeType = 1
     this.attributes = {}
     this.children = []
     this.parentNode = null
+    this.style = {}
     this._text = ''
     this.__onclick = null
     this.__listeners = {}
@@ -147,6 +193,8 @@ class FakeElement {
   }
 
   getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 } }
+
+  matches(selector) { return matches(this, selector) }
 
   querySelector(selector) {
     return this.querySelectorAll(selector)[0] || null
@@ -511,7 +559,7 @@ const t = makeT(zh)
 const SNAPSHOT = {
   ok: true,
   version: 2,
-  settings: { showSidebarEntry: true, autoCollapseDays: 7 },
+  settings: { showSidebarEntry: true, autoCollapseDays: 0 },
   workspaces: [
     {
       workspaceId: 'ws-a',
@@ -777,7 +825,7 @@ check('panel fills native main area with its own scroller', panelHost.querySelec
 check('panel renders workspace list', panelHost.querySelectorAll('[data-wtk-pick]').length === 2)
 check('panel selects the first workspace', panelHost.querySelector('[data-wtk-pick="ws-a"]').getAttribute('data-active') === 'true')
 const autoDaysInput = panelHost.querySelector('[data-wtk-auto-days]')
-check('panel renders auto-collapse setting', autoDaysInput !== null && autoDaysInput.getAttribute('value') === '7')
+check('panel renders auto-collapse setting', autoDaysInput !== null && autoDaysInput.getAttribute('value') === '0')
 const autoDaysBefore = fetchCalls.length
 autoDaysInput.__listeners.onChange({ target: { value: '14' } })
 await settle(1)
@@ -962,9 +1010,14 @@ header.appendChild(headerActions)
 listArea.appendChild(header)
 const group = nativeDoc.createElement('div')
 group.setAttribute('class', 'NSkPbW_groupSection')
-listArea.appendChild(group)
+const list = nativeDoc.createElement('div')
+list.setAttribute('class', 'NSkPbW_list')
+list.appendChild(group)
+listArea.appendChild(list)
 
-function makeRow(id, expanded) {
+// 与 DSH 0.3 原生结构一致：每个工作区一个 groupSection，内含工作区行、嵌套子工作区容器、
+// 会话行与「展开更多」按钮。
+function makeRow(id, expanded, parent) {
   const row = nativeDoc.createElement('div')
   row.setAttribute('role', 'treeitem')
   row.setAttribute('data-row-key', 'workspace:' + id)
@@ -988,13 +1041,48 @@ function makeRow(id, expanded) {
   actions.setAttribute('class', 'wh7htW_rowActions')
   row.appendChild(projectText)
   row.appendChild(actions)
-  group.appendChild(row)
+  parent.appendChild(row)
   nativeRows[id] = row
   return row
 }
 
-makeRow('ws-a', true)
-makeRow('ws-b', false)
+const sessionRows = {}
+const overflowButtons = {}
+
+function makeSessionRow(workspaceId, sessionId, parent) {
+  const row = nativeDoc.createElement('div')
+  row.setAttribute('role', 'treeitem')
+  row.setAttribute('data-row-key', 'session:' + sessionId)
+  row.setAttribute('class', 'wh7htW_sessionRow')
+  row.appendChild(nativeDoc.createElement('span'))
+  parent.appendChild(row)
+  sessionRows[sessionId] = row
+  return row
+}
+
+function makeOverflowButton(workspaceId, parent) {
+  const button = nativeDoc.createElement('button')
+  button.setAttribute('type', 'button')
+  button.setAttribute('data-row-key', 'overflow:' + workspaceId)
+  button.setAttribute('class', 'wh7htW_sessionOverflowButton')
+  button.textContent = '显示更多会话'
+  parent.appendChild(button)
+  overflowButtons[workspaceId] = button
+  return button
+}
+
+// 每个工作区一个 groupSection，与原生列表一致。
+const groups = { 'ws-a': group }
+groups['ws-b'] = nativeDoc.createElement('div')
+groups['ws-b'].setAttribute('class', 'NSkPbW_groupSection')
+list.appendChild(groups['ws-b'])
+makeRow('ws-a', true, groups['ws-a'])
+makeRow('ws-b', false, groups['ws-b'])
+makeSessionRow('ws-a', 's-a1', groups['ws-a'])
+makeSessionRow('ws-a', 's-a2', groups['ws-a'])
+makeOverflowButton('ws-a', groups['ws-a'])
+makeSessionRow('ws-b', 's-b1', groups['ws-b'])
+makeOverflowButton('ws-b', groups['ws-b'])
 nativeDoc.body.appendChild(listArea)
 
 const reportCalls = []
@@ -1043,7 +1131,10 @@ check('decorate twice keeps one toggle button', header.querySelectorAll('button[
 check('decorate twice keeps one panel entry', header.querySelectorAll('button[data-wtk="panel-entry"]').length === 1)
 
 // 原生列表里出现快照还没有的工作区（刚新建）：装饰层补一次快照刷新，且同一行不重复刷新。
-const unpublishedRow = makeRow('ws-c', false)
+const unpublishedGroup = nativeDoc.createElement('div')
+unpublishedGroup.setAttribute('class', 'NSkPbW_groupSection')
+list.appendChild(unpublishedGroup)
+const unpublishedRow = makeRow('ws-c', false, unpublishedGroup)
 const refreshesBeforeUnknown = refreshCount
 decorator.decorateNow()
 await new Promise((resolve) => setTimeout(resolve, 260))
@@ -1053,7 +1144,8 @@ decorator.decorateNow()
 await new Promise((resolve) => setTimeout(resolve, 260))
 check('decorator does not refresh twice for the same unknown row', refreshCount === refreshesAfterUnknown)
 check('unknown row stays undecorated until the snapshot has it', spansFor('ws-c').length === 0)
-group.removeChild(unpublishedRow)
+unpublishedGroup.removeChild(unpublishedRow)
+list.removeChild(unpublishedGroup)
 delete nativeRows['ws-c']
 decorator.decorateNow()
 
@@ -1119,19 +1211,23 @@ const staleStyleText = () => {
 decoStore.set({ phase: 'ready', error: '', snapshot: staleSnapshot })
 decorator.decorateNow()
 check('auto-collapse hides a stale unpinned workspace row', staleStyleText().includes('[data-row-key="workspace:ws-b"]{display:none;}'))
-check('auto-collapse hides the stale workspace session rows', staleStyleText().includes('> [data-row-key^="session:"]{display:none;}'))
+check('auto-collapse hides the stale workspace session rows', staleStyleText().includes('[class*="_groupSection"]:has(>[data-row-key="workspace:ws-b"]) > [data-row-key^="session:"]:not(:has([data-row-key="workspace:ws-b"])){display:none;}'))
+check('auto-collapse hides the stale workspace rows in the DOM', sessionRows['s-b1'].style.display === 'none' && overflowButtons['ws-b'].style.display === 'none' && nativeRows['ws-b'].style.display === 'none')
+check('auto-collapse keeps the active workspace rows visible', nativeRows['ws-a'].style.display !== 'none' && sessionRows['s-a1'].style.display !== 'none' && sessionRows['s-a2'].style.display !== 'none' && overflowButtons['ws-a'].style.display !== 'none')
+check('hidden rows are marked for the observer', sessionRows['s-b1'].getAttribute('data-wtk-hidden') === '1' && sessionRows['s-a1'].getAttribute('data-wtk-hidden') === null)
 check('auto-collapse skips a pinned stale workspace', !staleStyleText().includes('[data-row-key="workspace:ws-a"]{display:none;}'))
 const oldToggle = nativeDoc.querySelector('button[data-wtk="old-toggle"]')
 check('old-toggle reports hidden inactive workspaces', oldToggle !== null && oldToggle.textContent === '显示不活跃工作区（1）')
-check('old-toggle sits at the end of the workspace list', oldToggle.parentNode === listArea && listArea.children[listArea.children.length - 1] === oldToggle)
+check('old-toggle sits at the end of the workspace list', oldToggle.parentNode === list && list.children[list.children.length - 1] === oldToggle)
 check('old-toggle is not rendered in the section header', header.querySelector('button[data-wtk="old-toggle"]') === null)
 oldToggle.click()
 decorator.decorateNow()
 check('old-toggle reveals hidden workspaces', !staleStyleText().includes('[data-row-key="workspace:ws-b"]{display:none;}'))
+check('old-toggle restores the stale workspace rows in the DOM', sessionRows['s-b1'].style.display !== 'none' && overflowButtons['ws-b'].style.display !== 'none' && nativeRows['ws-b'].style.display !== 'none' && sessionRows['s-b1'].getAttribute('data-wtk-hidden') === null)
 check('old-toggle switches to the hide label', nativeDoc.querySelector('button[data-wtk="old-toggle"]').textContent === '隐藏不活跃工作区')
 nativeDoc.querySelector('button[data-wtk="old-toggle"]').click()
 decorator.decorateNow()
-check('old-toggle hides the stale workspaces again', staleStyleText().includes('[data-row-key="workspace:ws-b"]{display:none;}'))
+check('old-toggle hides the stale workspaces again', staleStyleText().includes('[data-row-key="workspace:ws-b"]{display:none;}') && sessionRows['s-b1'].style.display === 'none')
 decoStore.set({ phase: 'ready', error: '', snapshot: Object.assign({}, staleSnapshot, {
   workspaces: [
     Object.assign({}, staleSnapshot.workspaces[0], { pinned: false, running: true, runningSessionIds: ['s1'], sessionIds: ['s1'] }),
@@ -1141,6 +1237,23 @@ decoStore.set({ phase: 'ready', error: '', snapshot: Object.assign({}, staleSnap
 decorator.decorateNow()
 check('auto-collapse leaves a running workspace visible', !staleStyleText().includes('[data-row-key="workspace:ws-a"]{display:none;}'))
 check('auto-collapse still hides the idle stale workspace', staleStyleText().includes('[data-row-key="workspace:ws-b"]{display:none;}'))
+
+// 树形视图：ws-b 的 groupSection 里嵌套着 ws-c 的 groupSection，隐藏 ws-b 不能连带隐藏子工作区。
+const childGroup = nativeDoc.createElement('div')
+childGroup.setAttribute('class', 'NSkPbW_groupSection')
+const childRow = makeRow('ws-c', false, childGroup)
+const childSession = makeSessionRow('ws-c', 's-c1', childGroup)
+groups['ws-b'].insertBefore(childGroup, sessionRows['s-b1'])
+decoStore.set({ phase: 'ready', error: '', snapshot: Object.assign({}, staleSnapshot, {
+  workspaces: [staleSnapshot.workspaces[0], staleSnapshot.workspaces[1],
+    Object.assign({}, SNAPSHOT.workspaces[0], { workspaceId: 'ws-c', pinned: false, lastSessionAt: new Date().toISOString(), running: false, runningSessionIds: [], sessionIds: [] })],
+}) })
+decorator.decorateNow()
+check('auto-collapse keeps a nested child workspace visible', childRow.style.display !== 'none' && childSession.style.display !== 'none' && childRow.getAttribute('data-wtk-hidden') === null)
+check('auto-collapse still hides the stale parent inside the tree', nativeRows['ws-b'].style.display === 'none' && sessionRows['s-b1'].style.display === 'none')
+groups['ws-b'].removeChild(childGroup)
+delete nativeRows['ws-c']
+delete sessionRows['s-c1']
 
 const liveSnapshot = Object.assign({}, SNAPSHOT, {
   workspaces: [

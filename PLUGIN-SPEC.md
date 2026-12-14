@@ -79,7 +79,7 @@ body: `{ "workspaceId": "...", "patch": { "note"?: string, "color"?: string, "ic
 - 返回最新 snapshot。
 
 ### POST /workspace-toolkit/settings
-body: `{ "patch": { "showSidebarEntry"?: boolean, "autoCollapseDays"?: number } }` → 返回 snapshot。`autoCollapseDays` 取值 0..3650，`0` 表示关闭；非法值返回 `{ ok:false, error:"invalid autoCollapseDays" }`。客户端「工作区」页顶部提供该配置，保存成功后通过 `ctx.contextMenus.notify` 触发页面顶部 toast；自动折叠只作用于**未置顶**且**未在执行任务**的不活跃工作区，按 CSS 规则隐藏工作区行及其会话行，不改写原生展开状态；工作区列表末尾的「显示/隐藏不活跃工作区」按钮可临时显示/重新隐藏不活跃工作区。
+body: `{ "patch": { "showSidebarEntry"?: boolean, "autoCollapseDays"?: number } }` → 返回 snapshot。`autoCollapseDays` 取值 0..3650，`0` 表示关闭；非法值返回 `{ ok:false, error:"invalid autoCollapseDays" }`。客户端「工作区」页顶部提供该配置，保存成功后通过 `ctx.contextMenus.notify` 触发页面顶部 toast；自动折叠只作用于**未置顶**且**未在执行任务**的不活跃工作区，隐藏工作区行及其会话行（同时写 CSS 规则并给节点加 `data-wtk-hidden` 与 `style="display:none"`，原生重渲染后由 MutationObserver 立即重新隐藏），树形视图里嵌套的子工作区不受影响，不改写原生展开状态；工作区列表末尾的「显示/隐藏不活跃工作区」按钮可临时显示/重新隐藏不活跃工作区。
 
 ### GET /workspace-toolkit/client-report  → `{ ok, report }`（客户端注册/装饰失败上报，用于无浏览器时诊断）
 ### POST /workspace-toolkit/client-report → body `{ applied: boolean, errors: [{label, message}], href, at }`，只保留最近 1 条

@@ -2256,16 +2256,72 @@ window.__ModuleLoader__.load({
         if (snapshotRunning) return false
         return covered ? false : workspace.running === true
       }
+      // 原生 groupSection 的结构：工作区行 → 嵌套子工作区容器 → 会话行 → 「展开更多」按钮，
+      // 会话行外面可能再包一层容器，因此不能只看直接子节点，按行自身的作用域判断归属。
+      function ownedBy(row, rowRule) {
+        return row.matches(rowRule + ', ' + rowRule + ' *')
+      }
+      // 不活跃工作区：隐藏工作区行，以及属于它的会话行与「展开更多」按钮；
+      // 树形视图里嵌套的子工作区有自己的行与作用域，不受影响。
+      function hideInactiveRules(workspaceId) {
+        var rowRule = '[data-row-key="workspace:' + cssAttrEscape(workspaceId) + '"]'
+        var scope = '[class*="_groupSection"]:has(>' + rowRule + ')'
+        var rules = [rowRule + '{display:none;}']
+        ;['session', 'overflow'].forEach(function (kind) {
+          var owner = '[data-row-key^="' + kind + ':"]'
+          rules.push(scope + ' > ' + owner + ':not(:has(' + rowRule + ')){display:none;}')
+          rules.push(scope + ' > :not(' + owner + '):not(:has(>' + rowRule + ')):has(>' + owner + ':not(:has(' + rowRule + '))){display:none;}')
+        })
+        return rules
+      }
+      // 祖先链上出现别的工作区行时，说明已经跨进嵌套子工作区的作用域。
+      function hasForeignRow(scope, rowRule) {
+        for (var node = scope.parentNode; node && node !== d.body; node = node.parentNode) {
+          if (node.nodeType !== 1) continue
+          if (node.matches && node.matches(ROW_SELECTOR)) return !node.matches(rowRule)
+        }
+        return false
+      }
+      // 与 CSS 规则等价的实际节点操作：既兜住不支持 :has() 的渲染器，也让 DOM 节点自己带上
+      // data-wtk-hidden，装饰层的 MutationObserver 才能在原生重渲染后立即重新隐藏。
+      function syncHiddenRows(ids) {
+        var targets = []
+        ids.forEach(function (workspaceId) {
+          var rowRule = '[data-row-key="workspace:' + cssAttrEscape(workspaceId) + '"]'
+          var row = qs(d, rowRule)
+          var scope = row
+          while (scope && !isGroupSection(scope)) scope = scope.parentNode
+          if (!scope || hasForeignRow(scope, rowRule)) return
+          targets.push(row)
+          // 子工作区容器（role=group）里的行属于各自的工作区，逐个判断归属；其余同级节点（会话行、展开更多等）整体属于本工作区。
+          toArray(scope.children).forEach(function (child) {
+            if (child === row) return
+            var nested = !child.getAttribute('data-row-key') && child.getAttribute('role') === 'group'
+            if (!nested) {
+              targets.push(child)
+              return
+            }
+            toArray(child.children).forEach(function (item) {
+              if (!ownedBy(item, rowRule)) targets.push(item)
+            })
+          })
+        })
+        qsa(d, '[data-wtk-hidden]').forEach(function (node) {
+          if (targets.indexOf(node) !== -1) return
+          node.removeAttribute('data-wtk-hidden')
+          if (node.style && node.style.display === 'none') node.style.display = ''
+        })
+        targets.forEach(function (node) {
+          if (node.getAttribute('data-wtk-hidden') === null) node.setAttribute('data-wtk-hidden', '1')
+          if (node.style && node.style.display !== 'none') node.style.display = 'none'
+        })
+      }
       function syncStyleTag(workspaces, hiddenOldIds) {
         var tag = ensureStyleTag()
         var rules = []
         var statuses = statusSnapshot()
         hiddenOldIds.forEach(function (workspaceId) {
-          var rowRule = '[data-row-key="workspace:' + cssAttrEscape(workspaceId) + '"]'
-          rules.push(rowRule + '{display:none;}')
-          // 只隐藏该工作区自己的会话行与“展开更多”按钮；树形视图里嵌套的子工作区不受影响。
-          rules.push('[class*="_groupSection"]:has(>' + rowRule + ') > [data-row-key^="session:"]{display:none;}')
-          rules.push('[class*="_groupSection"]:has(>' + rowRule + ') > [data-row-key^="overflow:"]{display:none;}')
+          rules.push.apply(rules, hideInactiveRules(workspaceId))
         })
         workspaces.forEach(function (workspace) {
           if (!workspace) return
@@ -2661,6 +2717,7 @@ window.__ModuleLoader__.load({
         }
         hiddenOldSet = new Set(showOld ? [] : oldIds)
         syncStyleTag(workspaces, showOld ? [] : oldIds)
+        syncHiddenRows(showOld ? [] : oldIds)
         var rows = qsa(d, ROW_SELECTOR)
         var unknownIds = []
         rows.forEach(function (row) {
