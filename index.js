@@ -20,6 +20,7 @@
 //   5. 快照附带工作区 running 状态（有会话正在执行），供客户端做霓虹扫光提示。
 //   6. 按工作区汇总 Token 用量：读取会话日志的 assistant/message usage，
 //      按 workspaceRegistry 的会话归属累加；只在管理界面请求（?usage=1）时计算并缓存结果。
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -55,6 +56,10 @@ const DEFAULT_SETTINGS = {
   showSidebarEntry: true,
   // 超过该天数没有新会话的工作区自动收起（0 = 关闭；置顶工作区始终不自动收起）
   autoCollapseDays: 7,
+  // 会话因 429 RATE_LIMIT 失败后是否自动继续生成
+  autoContinueOnRateLimit: false,
+  // 429 失败后等待多久再自动继续生成（秒，0..3600）
+  autoContinueDelaySeconds: 5,
 }
 
 const DEFAULT_GLOBAL = () => ({
@@ -126,6 +131,15 @@ function sanitizeAutoCollapseDays(value) {
   const days = typeof value === 'number' ? value : Number(String(value ?? '').trim())
   if (!Number.isFinite(days) || days < 0) return null
   return Math.min(3650, Math.floor(days))
+}
+
+/** 429 自动继续等待秒数：0..3600，空值/非法值返回 null。 */
+function sanitizeAutoContinueDelaySeconds(value) {
+  if (value === undefined || value === null) return null
+  if (typeof value === 'string' && value.trim() === '') return null
+  const seconds = typeof value === 'number' ? value : Number(String(value).trim())
+  if (!Number.isFinite(seconds) || seconds < 0) return null
+  return Math.min(3600, Math.floor(seconds))
 }
 
 function epochOf(value) {
@@ -200,6 +214,11 @@ function createStore(ctx) {
     global.settings.showSidebarEntry = global.settings.showSidebarEntry !== false
     const autoCollapseDays = sanitizeAutoCollapseDays(global.settings.autoCollapseDays)
     global.settings.autoCollapseDays = autoCollapseDays === null ? DEFAULT_SETTINGS.autoCollapseDays : autoCollapseDays
+    global.settings.autoContinueOnRateLimit = global.settings.autoContinueOnRateLimit === true
+    const autoContinueDelaySeconds = sanitizeAutoContinueDelaySeconds(global.settings.autoContinueDelaySeconds)
+    global.settings.autoContinueDelaySeconds = autoContinueDelaySeconds === null
+      ? DEFAULT_SETTINGS.autoContinueDelaySeconds
+      : autoContinueDelaySeconds
     global.pinnedOrder = Array.isArray(global.pinnedOrder)
       ? global.pinnedOrder.filter((id) => typeof id === 'string' && id.length > 0)
       : []
@@ -561,6 +580,104 @@ export function apply(ctx, config) {
   let lastClientReport = null
   // Token 用量只在管理界面显式请求时计算；其余快照复用上一次结果，避免全量扫会话日志。
   let usageState = { at: null, totals: new Map() }
+  // 429 自动继续：按会话保存待触发的定时器，任一后续会话事件都会取消它（避免和用户手动重试重复）。
+  const autoContinueTimers = new Map()
+  const autoContinueTokens = new Map()
+  let autoContinueActivity = 0
+  let autoContinueDisposed = false
+
+  function cancelAutoContinue(sessionId) {
+    const timer = autoContinueTimers.get(sessionId)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      autoContinueTimers.delete(sessionId)
+    }
+  }
+
+  function touchAutoContinueSession(sessionId) {
+    cancelAutoContinue(sessionId)
+    const token = ++autoContinueActivity
+    autoContinueTokens.set(sessionId, token)
+    return token
+  }
+
+  function createContinueMessage() {
+    return Object.freeze({
+      id: randomUUID(),
+      role: 'user',
+      content: Object.freeze([]),
+      source: Object.freeze({ kind: 'retry', rpcId: randomUUID() }),
+    })
+  }
+
+  async function maybeScheduleAutoContinue(session, token) {
+    try {
+      if (autoContinueDisposed) return
+      const sessionId = session && typeof session.id === 'string' ? session.id : ''
+      if (!sessionId) return
+      const header = session.header || {}
+      if (header.origin === 'subagent' || header.parentSession) return
+      const state = await store.ensure()
+      if (autoContinueDisposed || autoContinueTokens.get(sessionId) !== token) return
+      const settings = state.global.settings
+      if (settings.autoContinueOnRateLimit !== true) return
+      const seconds = sanitizeAutoContinueDelaySeconds(settings.autoContinueDelaySeconds)
+      const delayMs = (seconds === null ? DEFAULT_SETTINGS.autoContinueDelaySeconds : seconds) * 1000
+      const timer = setTimeout(() => {
+        autoContinueTimers.delete(sessionId)
+        Promise.resolve()
+          .then(() => runAutoContinue(sessionId, token))
+          .catch((error) => log.warn('[workspace-toolkit] auto-continue failed:', error))
+      }, delayMs)
+      if (timer && typeof timer.unref === 'function') timer.unref()
+      autoContinueTimers.set(sessionId, timer)
+    } catch (error) {
+      log.warn('[workspace-toolkit] failed to schedule auto-continue:', error)
+    }
+  }
+
+  async function runAutoContinue(sessionId, token) {
+    if (autoContinueDisposed || autoContinueTokens.get(sessionId) !== token) return
+    const state = await store.ensure()
+    if (autoContinueDisposed || autoContinueTokens.get(sessionId) !== token) return
+    if (state.global.settings.autoContinueOnRateLimit !== true) return
+    const registry = agentRegistry()
+    const agent = registry && typeof registry.get === 'function' ? registry.get(sessionId) : null
+    if (!agent || !agent.session) {
+      log.warn('[workspace-toolkit] auto-continue skipped: live agent not found for', sessionId)
+      return
+    }
+    const header = agent.session.header || {}
+    if (header.origin === 'subagent' || header.parentSession) return
+    if (agent.status !== 'idle') return
+    const inbox = agent.inbox
+    const hasPending = (value) => Array.isArray(value) && value.length > 0
+    if (inbox && (hasPending(inbox.nextTurn) || hasPending(inbox.nextStep))) return
+    if (typeof agent.followup !== 'function') return
+    let sent = false
+    const message = createContinueMessage()
+    const send = () => {
+      if (autoContinueDisposed || autoContinueTokens.get(sessionId) !== token) return
+      const currentInbox = agent.inbox
+      if (currentInbox && (hasPending(currentInbox.nextTurn) || hasPending(currentInbox.nextStep))) return
+      agent.followup(message)
+      sent = true
+    }
+    if (typeof agent.runMaintenance === 'function') {
+      await agent.runMaintenance(async () => { send() })
+    } else {
+      send()
+    }
+    if (sent && autoContinueTokens.get(sessionId) === token) autoContinueTokens.delete(sessionId)
+    if (sent && log.info) log.info('[workspace-toolkit] auto-continued session after rate limit:', sessionId)
+  }
+
+  ctx.effect(() => () => {
+    autoContinueDisposed = true
+    for (const timer of autoContinueTimers.values()) clearTimeout(timer)
+    autoContinueTimers.clear()
+    autoContinueTokens.clear()
+  }, 'workspace-toolkit: auto-continue')
 
   /** 宿主的 Agent 注册表：用于判断工作区内是否有会话正在执行。 */
   function agentRegistry() {
@@ -1146,6 +1263,14 @@ export function apply(ctx, config) {
       if (days === null) return { ok: false, error: 'invalid autoCollapseDays' }
       settings.autoCollapseDays = days
     }
+    if ('autoContinueOnRateLimit' in patch) {
+      settings.autoContinueOnRateLimit = patch.autoContinueOnRateLimit === true
+    }
+    if ('autoContinueDelaySeconds' in patch) {
+      const seconds = sanitizeAutoContinueDelaySeconds(patch.autoContinueDelaySeconds)
+      if (seconds === null) return { ok: false, error: 'invalid autoContinueDelaySeconds' }
+      settings.autoContinueDelaySeconds = seconds
+    }
     await store.setGlobal({ ...state.global, settings })
     return { ok: true }
   }
@@ -1331,7 +1456,16 @@ export function apply(ctx, config) {
   // 只监听用户消息（与原生「会话活动」判定一致），不处理助手消息、工具事件与子代理内部的用户注入。
   ctx.on('session/event', async (session, event) => {
     try {
-      if (!session || !event || event.type !== 'user/message') return
+      if (!session || !event) return
+      const sessionId = typeof session.id === 'string' ? session.id : ''
+      if (sessionId) {
+        const autoToken = touchAutoContinueSession(sessionId)
+        if (event.type === 'turn/end' && isRateLimitFailure(event.data && event.data.reason)) {
+          await maybeScheduleAutoContinue(session, autoToken)
+          return
+        }
+      }
+      if (event.type !== 'user/message') return
       const source = event.data && event.data.source
       if (!source || source.kind !== 'user') return
       const workspace = findWorkspaceForSession(ctx, session)
@@ -1339,7 +1473,7 @@ export function apply(ctx, config) {
       await store.ensure()
       await pinner.promoteNonPinned(workspace.id)
     } catch (error) {
-      log.warn('[workspace-toolkit] failed to promote workspace for session activity:', error)
+      log.warn('[workspace-toolkit] failed to handle session event:', error)
     }
   })
 }
@@ -1376,4 +1510,14 @@ function findWorkspaceForSession(ctx, session) {
   }
   const header = session && session.header
   return header ? findWorkspaceForCwd(ctx, header.cwd) : null
+}
+
+/** 判断 turn/end 的失败原因是否为 429 限流。 */
+function isRateLimitFailure(reason) {
+  if (!reason || reason.kind !== 'error' || !reason.error) return false
+  const failure = reason.error
+  if (failure.code === 'RATE_LIMIT') return true
+  if (Number(failure.status) === 429) return true
+  const message = typeof failure.message === 'string' ? failure.message : ''
+  return /(?:^|\D)429(?:\D|$)/.test(message) && /too many requests/i.test(message)
 }

@@ -61,6 +61,13 @@ window.__ModuleLoader__.load({
       'autoCollapse.save': '保存',
       'autoCollapse.invalid': '请输入 0–3650 之间的天数',
       'autoCollapse.saved': '已保存',
+      'autoContinue.title': '429 限流后自动继续',
+      'autoContinue.hint': '会话运行失败且错误为 429 Too many requests（RATE_LIMIT）时，等待设定秒数后自动请求继续生成。默认关闭。',
+      'autoContinue.enabled': '自动继续',
+      'autoContinue.seconds': '秒',
+      'autoContinue.save': '保存',
+      'autoContinue.invalid': '请输入 0–3600 之间的秒数',
+      'autoContinue.saved': '已保存',
       'decorator.showOld': '显示不活跃工作区（{count}）',
       'decorator.hideOld': '隐藏不活跃工作区',
       'panel.hint.providers': '保存后写入宿主 pi-ai 适配器，可直接在工作区模型里选择。',
@@ -203,6 +210,13 @@ window.__ModuleLoader__.load({
       'autoCollapse.save': 'Save',
       'autoCollapse.invalid': 'Enter a number of days between 0 and 3650',
       'autoCollapse.saved': 'Saved',
+      'autoContinue.title': 'Auto-continue after 429',
+      'autoContinue.hint': 'When a turn fails with 429 Too many requests (RATE_LIMIT), wait the configured delay and automatically request continuation. Off by default.',
+      'autoContinue.enabled': 'Auto-continue',
+      'autoContinue.seconds': 's',
+      'autoContinue.save': 'Save',
+      'autoContinue.invalid': 'Enter a number of seconds between 0 and 3600',
+      'autoContinue.saved': 'Saved',
       'decorator.showOld': 'Show inactive workspaces ({count})',
       'decorator.hideOld': 'Hide inactive workspaces',
       'panel.hint.providers': 'Saved into the host pi-ai adapter and selectable as a workspace model right away.',
@@ -363,6 +377,7 @@ window.__ModuleLoader__.load({
       '.wtk-auto-controls{display:flex;align-items:center;gap:6px;flex:0 0 auto;}',
       '.wtk-auto-controls .wtk-input{width:84px;flex:0 0 84px;}',
       '.wtk-auto-controls .wtk-hint{white-space:nowrap;}',
+      '.wtk-auto-continue-toggle{display:inline-flex;align-items:center;gap:5px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);white-space:nowrap;cursor:pointer;}',
       '.wtk-master{display:flex;flex-direction:column;gap:10px;min-width:0;position:sticky;top:0;}',
       '.wtk-master-head{display:flex;align-items:center;justify-content:space-between;gap:8px;}',
       '.wtk-master-head span{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);}',
@@ -1430,6 +1445,43 @@ window.__ModuleLoader__.load({
           setAutoError(t('action.failed', { message: String((reason && reason.message) || reason) }))
         })
       }
+      var currentAutoContinue = settings.autoContinueOnRateLimit === true
+      var currentAutoContinueSeconds = Number(settings.autoContinueDelaySeconds)
+      if (!Number.isFinite(currentAutoContinueSeconds)) currentAutoContinueSeconds = 5
+      var acEnabledPair = React.useState(currentAutoContinue)
+      var acEnabled = acEnabledPair[0]
+      var setAcEnabled = acEnabledPair[1]
+      var acSecondsPair = React.useState(String(currentAutoContinueSeconds))
+      var acSeconds = acSecondsPair[0]
+      var setAcSeconds = acSecondsPair[1]
+      var acErrorPair = React.useState('')
+      var acError = acErrorPair[0]
+      var setAcError = acErrorPair[1]
+      var acNoticePair = React.useState('')
+      var acNotice = acNoticePair[0]
+      var setAcNotice = acNoticePair[1]
+      React.useEffect(function () { setAcEnabled(currentAutoContinue) }, [currentAutoContinue])
+      React.useEffect(function () { setAcSeconds(String(currentAutoContinueSeconds)) }, [currentAutoContinueSeconds])
+      function saveAutoContinue() {
+        var seconds = Number(String(acSeconds).trim())
+        if (String(acSeconds).trim() === '' || !Number.isFinite(seconds) || seconds < 0 || seconds > 3600) {
+          setAcNotice('')
+          setAcError(t('autoContinue.invalid'))
+          return
+        }
+        setAcError('')
+        setAcNotice('')
+        Promise.resolve(backend.patchSettings({
+          autoContinueOnRateLimit: acEnabled === true,
+          autoContinueDelaySeconds: Math.floor(seconds),
+        })).then(function () {
+          if (!(typeof notify === 'function' && notify(t('autoContinue.saved'), true))) {
+            setAcNotice(t('autoContinue.saved'))
+          }
+        }).catch(function (reason) {
+          setAcError(t('action.failed', { message: String((reason && reason.message) || reason) }))
+        })
+      }
       var autoCollapseBlock = h('div', { className: 'wtk-auto', 'data-wtk-auto': 'true' },
         h('div', { className: 'wtk-auto-main' },
           h('span', { className: 'wtk-form-label' }, t('autoCollapse.title')),
@@ -1465,8 +1517,55 @@ window.__ModuleLoader__.load({
         autoError
           ? h('span', { className: 'wtk-error' }, autoError)
           : autoNotice ? h('span', { className: 'wtk-notice', 'data-wtk-auto-notice': 'true' }, autoNotice) : null)
+      var autoContinueBlock = h('div', { className: 'wtk-auto', 'data-wtk-auto-continue': 'true' },
+        h('div', { className: 'wtk-auto-main' },
+          h('span', { className: 'wtk-form-label' }, t('autoContinue.title')),
+          h('span', { className: 'wtk-hint' }, t('autoContinue.hint'))),
+        h('div', { className: 'wtk-auto-controls' },
+          h('label', { className: 'wtk-auto-continue-toggle' },
+            h('input', {
+              type: 'checkbox',
+              checked: acEnabled === true,
+              'data-wtk-auto-continue-enabled': 'true',
+              onChange: function (event) {
+                setAcEnabled(Boolean(event && event.target && event.target.checked))
+                setAcNotice('')
+              },
+            }),
+            h('span', null, t('autoContinue.enabled'))),
+          h('input', {
+            className: 'wtk-input',
+            type: 'number',
+            min: 0,
+            max: 3600,
+            step: 1,
+            value: acSeconds,
+            'data-wtk-auto-continue-seconds': 'true',
+            'aria-label': t('autoContinue.title'),
+            onChange: function (event) {
+              setAcSeconds(event && event.target ? event.target.value : '')
+              setAcNotice('')
+            },
+            onKeyDown: function (event) {
+              if (event && event.key === 'Enter') {
+                if (typeof event.preventDefault === 'function') event.preventDefault()
+                saveAutoContinue()
+              }
+            },
+          }),
+          h('span', { className: 'wtk-hint' }, t('autoContinue.seconds')),
+          h('button', {
+            type: 'button',
+            className: 'wtk-btn',
+            'data-wtk-auto-continue-save': 'true',
+            onClick: saveAutoContinue,
+          }, t('autoContinue.save'))),
+        acError
+          ? h('span', { className: 'wtk-error' }, acError)
+          : acNotice ? h('span', { className: 'wtk-notice', 'data-wtk-auto-continue-notice': 'true' }, acNotice) : null)
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '16px' } },
         autoCollapseBlock,
+        autoContinueBlock,
         h('div', { className: 'wtk-split' },
           h('aside', { className: 'wtk-master' },
             h('div', { className: 'wtk-master-head' },

@@ -368,3 +368,15 @@ reconcile / HMR 生效）；API key 走 `credentials.set`，配置里只留 `api
 - **测试**：client-render 新增「快照缺失时菜单仍返回 pin,copyPath,copyRelativePath,config」「未知工作区按未置顶展示」
   「同一次解析只刷新一次」「没有 refresh 的降级后端仍能解析」「装饰层对快照缺失的行刷新一次且不重复刷新」断言；
   旧实现下这 5 条断言失败，修复后 177 checks failed 0。
+
+### 429 限流自动继续（v1.1.x）
+
+- **Host**：`DEFAULT_SETTINGS` 新增 `autoContinueOnRateLimit: false` 与 `autoContinueDelaySeconds: 5`；
+  `POST /settings` 校验延迟为 0..3600 的整数秒。
+  监听 `session/event` 的 `turn/end`：`reason.kind === 'error'` 且错误为 `RATE_LIMIT` / status 429 / `429 Too many requests` 时，
+  等待设定秒数后通过 `ctx.get('agents').get(sessionId)` 取活跃 Agent，检查 `idle` 且 inbox 为空，
+  经 `agent.runMaintenance` 调用 `agent.followup({ id, role: 'user', content: [], source: { kind: 'retry', rpcId } })`。
+  任一后续会话事件、关闭开关或插件卸载都会取消待触发定时器；子代理会话跳过。
+- **Client**：面板「工作区」页顶部新增自动继续开关与秒数输入（`data-wtk-auto-continue*`），写入 `/settings`。
+- **测试**：host-contract 覆盖默认关闭、配置持久化与校验、触发单次继续、非限流不触发、子代理/运行中/有待处理 inbox 跳过、后续事件取消；
+  client-render 覆盖开关/秒数渲染、保存与非法输入校验。

@@ -559,7 +559,7 @@ const t = makeT(zh)
 const SNAPSHOT = {
   ok: true,
   version: 2,
-  settings: { showSidebarEntry: true, autoCollapseDays: 0 },
+  settings: { showSidebarEntry: true, autoCollapseDays: 0, autoContinueOnRateLimit: false, autoContinueDelaySeconds: 5 },
   workspaces: [
     {
       workspaceId: 'ws-a',
@@ -835,6 +835,27 @@ const autoCollapseCall = fetchCalls.slice(autoDaysBefore).find((call) => call.ur
 check('auto-collapse setting posts days', autoCollapseCall !== undefined && autoCollapseCall.body && autoCollapseCall.body.patch.autoCollapseDays === 14)
 check('auto-collapse success uses the shared toast', menuNotices.some((notice) => notice.text === '已保存' && notice.ok === true))
 check('auto-collapse success does not render an inline notice', panelHost.querySelector('[data-wtk-auto-notice="true"]') === null)
+const autoContinueEnabledInput = panelHost.querySelector('[data-wtk-auto-continue-enabled]')
+const autoContinueSecondsInput = panelHost.querySelector('[data-wtk-auto-continue-seconds]')
+check('panel renders auto-continue controls', autoContinueEnabledInput !== null && autoContinueSecondsInput !== null && autoContinueSecondsInput.getAttribute('value') === '5')
+check('auto-continue checkbox starts unchecked when disabled', autoContinueEnabledInput.getAttribute('checked') === null)
+const autoContinueBefore = fetchCalls.length
+autoContinueEnabledInput.__listeners.onChange({ target: { checked: true } })
+await settle(1)
+autoContinueSecondsInput.__listeners.onChange({ target: { value: '12' } })
+await settle(1)
+panelHost.querySelector('[data-wtk-auto-continue-save]').click()
+await settle(4)
+const autoContinueCall = fetchCalls.slice(autoContinueBefore).find((call) => call.url === '/workspace-toolkit/settings')
+check('auto-continue setting posts switch and delay', autoContinueCall !== undefined && autoContinueCall.body
+  && autoContinueCall.body.patch.autoContinueOnRateLimit === true && autoContinueCall.body.patch.autoContinueDelaySeconds === 12)
+panelHost.querySelector('[data-wtk-auto-continue-seconds]').__listeners.onChange({ target: { value: '-3' } })
+await settle(1)
+const autoContinueBeforeInvalid = fetchCalls.length
+panelHost.querySelector('[data-wtk-auto-continue-save]').click()
+await settle(2)
+check('auto-continue invalid delay does not post', fetchCalls.length === autoContinueBeforeInvalid)
+check('auto-continue invalid delay shows error text', panelHost.querySelector('[data-wtk-auto-continue]').textContent.includes('请输入 0–3600 之间的秒数'))
 let detailBlock = panelHost.querySelector('[data-wtk-ws="ws-a"]')
 check('detail renders the selected workspace', detailBlock !== null && detailBlock.textContent.includes('主项目') && detailBlock.textContent.includes('/tmp/a'))
 check('detail renders the note input value', detailBlock.querySelector('[data-wtk-field="note"]').getAttribute('value') === '核心')

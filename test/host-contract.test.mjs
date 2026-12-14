@@ -92,7 +92,10 @@ const credentials = {
   resolve: async (ref) => (credentialStore.has(ref) ? { value: credentialStore.get(ref) } : undefined),
 }
 const agentStatuses = new Map([['s1', 'idle'], ['s2', 'running']])
-const agents = { get: (id) => (agentStatuses.has(id) ? { status: agentStatuses.get(id) } : undefined) }
+const autoAgents = new Map()
+const agents = {
+  get: (id) => autoAgents.get(id) || (agentStatuses.has(id) ? { status: agentStatuses.get(id) } : undefined),
+}
 
 
 const ctx = {
@@ -193,6 +196,8 @@ assert(base.defaultModel.provider === 'deepseek-official', 'snapshot exposes def
 assert(base.models.providers.length === 2 && base.models.providers[1].models[0].id === 'acme-large', 'snapshot exposes provider/model catalog')
 assert(base.settings.showSidebarEntry === true, 'sidebar entry shown by default')
 assert(base.settings.autoCollapseDays === 7, 'auto-collapse defaults to 7 days')
+assert(base.settings.autoContinueOnRateLimit === false, 'auto-continue defaults to off')
+assert(base.settings.autoContinueDelaySeconds === 5, 'auto-continue delay defaults to 5 seconds')
 assert(findWs(base, 'ws-a').lastSessionAt === new Date(SESSION_S2_AT).toISOString(), 'workspace lastSessionAt uses the newest session createdAt')
 assert(findWs(base, 'ws-b').lastSessionAt === null, 'workspace without sessions and no parseable createdAt has no lastSessionAt')
 assert(findWs(base, 'ws-a').running === true && findWs(base, 'ws-b').running === false, 'snapshot exposes running state from the agent registry')
@@ -271,6 +276,15 @@ assert(listCalls.length === listCallsBeforeOff, 'auto-collapse off skips the ses
 const badDays = await call('/workspace-toolkit/settings', jsonBody({ patch: { autoCollapseDays: -1 } }))
 assert(badDays.json.ok === false && badDays.json.error === 'invalid autoCollapseDays', 'invalid autoCollapseDays rejected')
 await call('/workspace-toolkit/settings', jsonBody({ patch: { autoCollapseDays: 7 } }))
+
+await call('/workspace-toolkit/settings', jsonBody({ patch: { autoContinueOnRateLimit: true, autoContinueDelaySeconds: 12 } }))
+const autoContinueSnap = await snapshot()
+assert(autoContinueSnap.settings.autoContinueOnRateLimit === true && autoContinueSnap.settings.autoContinueDelaySeconds === 12, 'auto-continue settings persisted')
+const badDelay = await call('/workspace-toolkit/settings', jsonBody({ patch: { autoContinueDelaySeconds: -1 } }))
+assert(badDelay.json.ok === false && badDelay.json.error === 'invalid autoContinueDelaySeconds', 'invalid autoContinueDelaySeconds rejected')
+const emptyDelay = await call('/workspace-toolkit/settings', jsonBody({ patch: { autoContinueDelaySeconds: '' } }))
+assert(emptyDelay.json.ok === false && emptyDelay.json.error === 'invalid autoContinueDelaySeconds', 'empty autoContinueDelaySeconds rejected')
+await call('/workspace-toolkit/settings', jsonBody({ patch: { autoContinueOnRateLimit: false, autoContinueDelaySeconds: 5 } }))
 
 const ping = await call('/workspace-toolkit/ping', getReq())
 assert(ping.json.ok === true && ping.json.workspaceCount === 3 && ping.json.metaCount >= 1, 'GET /ping diagnostics ok')
@@ -359,6 +373,8 @@ assert(raw.workspaces['ws-a'].icon === 'github', 'icon stored on disk')
 assert(Array.isArray(raw.global.pinnedOrder) && raw.global.pinnedOrder.join(',') === 'ws-a', 'pinnedOrder stored on disk')
 assert(raw.global.settings.showSidebarEntry === true, 'global settings stored on disk')
 assert(raw.global.settings.autoCollapseDays === 7, 'auto-collapse setting stored on disk')
+assert(raw.global.settings.autoContinueOnRateLimit === false, 'auto-continue switch stored on disk')
+assert(raw.global.settings.autoContinueDelaySeconds === 5, 'auto-continue delay stored on disk')
 
 // 10. usage cache survives repeated snapshots --------------------------
 const observeBefore = observeCalls.length
@@ -484,6 +500,85 @@ const unavailable = (await call('/workspace-toolkit/providers', getReq())).json
 assert(unavailable.available === false && unavailable.providers.length === 0, 'providers unavailable when configEditor is absent')
 configEditorState.available = true
 
+
+// 12. 429 限流失败后自动继续 --------------------------------------------
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const rateLimitReason = { kind: 'error', error: { message: '429 Too many requests', code: 'RATE_LIMIT', status: 429 } }
+function createAutoAgent(id, opts = {}) {
+  const state = { followups: [], maintenance: 0 }
+  const agent = {
+    status: opts.status || 'idle',
+    session: {
+      id,
+      header: {
+        cwd: '/tmp/auto',
+        ...(opts.origin ? { origin: opts.origin } : {}),
+        ...(opts.parentSession ? { parentSession: opts.parentSession } : {}),
+      },
+    },
+    inbox: opts.inbox || { nextTurn: [], nextStep: [] },
+    runMaintenance: async (task) => {
+      state.maintenance += 1
+      return task(new AbortController().signal)
+    },
+    followup: (message) => { state.followups.push(message) },
+  }
+  return { agent, state }
+}
+async function emitSession(sessionId, type, data, header = { cwd: '/tmp/auto' }) {
+  return onSessionEvent({ id: sessionId, header }, { type, data })
+}
+
+const disabledCase = createAutoAgent('auto-off')
+autoAgents.set('auto-off', disabledCase.agent)
+await emitSession('auto-off', 'turn/end', { reason: rateLimitReason })
+await sleep(25)
+assert(disabledCase.state.followups.length === 0, 'auto-continue stays off by default')
+
+await call('/workspace-toolkit/settings', jsonBody({ patch: { autoContinueOnRateLimit: true, autoContinueDelaySeconds: 0 } }))
+const enabledCase = createAutoAgent('auto-on')
+autoAgents.set('auto-on', enabledCase.agent)
+await emitSession('auto-on', 'turn/end', { reason: rateLimitReason })
+await sleep(25)
+assert(enabledCase.state.followups.length === 1 && enabledCase.state.maintenance === 1, '429 failure triggers one auto-continue via maintenance')
+const continueMessage = enabledCase.state.followups[0]
+assert(continueMessage && continueMessage.role === 'user' && Array.isArray(continueMessage.content) && continueMessage.content.length === 0
+  && continueMessage.source && continueMessage.source.kind === 'retry' && typeof continueMessage.source.rpcId === 'string' && continueMessage.source.rpcId.length > 0,
+  'auto-continue sends an empty retry user message')
+
+const messageByStatus = async (id, data, header) => {
+  const testCase = createAutoAgent(id)
+  autoAgents.set(id, testCase.agent)
+  await emitSession(id, 'turn/end', data, header)
+  await sleep(25)
+  return testCase.state.followups.length
+}
+assert(await messageByStatus('auto-server', { reason: { kind: 'error', error: { message: 'upstream 500', code: 'SERVER', status: 500 } } }) === 0,
+  'non-rate-limit failures do not auto-continue')
+assert(await messageByStatus('auto-status', { reason: { kind: 'error', error: { message: '429 Too many requests', status: 429 } } }) === 1,
+  'status 429 also triggers auto-continue')
+assert(await messageByStatus('auto-sub', { reason: rateLimitReason }, { cwd: '/tmp/auto', origin: 'subagent' }) === 0,
+  'subagent sessions are not auto-continued')
+
+const cancelCase = createAutoAgent('auto-cancel')
+autoAgents.set('auto-cancel', cancelCase.agent)
+const firstEvent = emitSession('auto-cancel', 'turn/end', { reason: rateLimitReason })
+const secondEvent = emitSession('auto-cancel', 'user/message', { source: { kind: 'user' } })
+await Promise.all([firstEvent, secondEvent])
+await sleep(25)
+assert(cancelCase.state.followups.length === 0, 'a later session event cancels a pending auto-continue')
+
+const pendingCase = createAutoAgent('auto-pending', { inbox: { nextTurn: [{ id: 'pending' }], nextStep: [] } })
+autoAgents.set('auto-pending', pendingCase.agent)
+await emitSession('auto-pending', 'turn/end', { reason: rateLimitReason })
+await sleep(25)
+assert(pendingCase.state.followups.length === 0, 'pending inbox input prevents duplicate auto-continue')
+
+const busyCase = createAutoAgent('auto-busy', { status: 'running' })
+autoAgents.set('auto-busy', busyCase.agent)
+await emitSession('auto-busy', 'turn/end', { reason: rateLimitReason })
+await sleep(25)
+assert(busyCase.state.followups.length === 0, 'running agent is skipped by auto-continue')
 // 11. cleanup disposers -------------------------------------------------
 for (const dispose of effects) if (typeof dispose === 'function') await dispose()
 
