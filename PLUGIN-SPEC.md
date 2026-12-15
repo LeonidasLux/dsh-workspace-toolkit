@@ -376,7 +376,8 @@ reconcile / HMR 生效）；API key 走 `credentials.set`，配置里只留 `api
   监听 `session/event` 的 `turn/end`：`reason.kind === 'error'` 且错误为 `RATE_LIMIT` / status 429 / `429 Too many requests` 时，
   等待设定秒数后通过 `ctx.get('agents').get(sessionId)` 取活跃 Agent，检查 `idle` 且 inbox 为空，
   经 `agent.runMaintenance` 调用 `agent.followup({ id, role: 'user', content: [], source: { kind: 'retry', rpcId } })`。
-  任一后续会话事件、关闭开关或插件卸载都会取消待触发定时器；子代理会话跳过。
+  `user/message`、`turn/start` 事件、关闭开关或插件卸载会取消待触发定时器；
+  后台日志事件（如 `workspace/changes`、`session/title`）不取消；子代理会话跳过。
 - **Client**：面板「工作区」页顶部新增自动继续开关与秒数输入（`data-wtk-auto-continue*`），写入 `/settings`。
-- **测试**：host-contract 覆盖默认关闭、配置持久化与校验、触发单次继续、非限流不触发、子代理/运行中/有待处理 inbox 跳过、后续事件取消；
+- **测试**：host-contract 覆盖默认关闭、配置持久化与校验、触发单次继续、非限流不触发、子代理/运行中/有待处理 inbox 跳过、用户事件取消、后台日志事件不取消；
   client-render 覆盖开关/秒数渲染、保存与非法输入校验。

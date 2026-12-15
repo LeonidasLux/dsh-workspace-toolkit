@@ -580,7 +580,7 @@ export function apply(ctx, config) {
   let lastClientReport = null
   // Token 用量只在管理界面显式请求时计算；其余快照复用上一次结果，避免全量扫会话日志。
   let usageState = { at: null, totals: new Map() }
-  // 429 自动继续：按会话保存待触发的定时器，任一后续会话事件都会取消它（避免和用户手动重试重复）。
+  // 429 自动继续：按会话保存待触发的定时器，新的用户输入或新一轮开始时取消它（避免和用户手动重试重复）。
   const autoContinueTimers = new Map()
   const autoContinueTokens = new Map()
   let autoContinueActivity = 0
@@ -650,16 +650,17 @@ export function apply(ctx, config) {
     const header = agent.session.header || {}
     if (header.origin === 'subagent' || header.parentSession) return
     if (agent.status !== 'idle') return
-    const inbox = agent.inbox
-    const hasPending = (value) => Array.isArray(value) && value.length > 0
-    if (inbox && (hasPending(inbox.nextTurn) || hasPending(inbox.nextStep))) return
+    const hasBlockingInbox = (target) => Boolean(target && (
+      (Array.isArray(target.nextTurn) && target.nextTurn.length > 0)
+      || (Array.isArray(target.nextStep)
+        && target.nextStep.some((item) => item && item.source && item.source.kind === 'user'))
+    ))
+    if (hasBlockingInbox(agent.inbox)) return
     if (typeof agent.followup !== 'function') return
     let sent = false
     const message = createContinueMessage()
     const send = () => {
-      if (autoContinueDisposed || autoContinueTokens.get(sessionId) !== token) return
-      const currentInbox = agent.inbox
-      if (currentInbox && (hasPending(currentInbox.nextTurn) || hasPending(currentInbox.nextStep))) return
+      if (hasBlockingInbox(agent.inbox)) return
       agent.followup(message)
       sent = true
     }
@@ -1459,10 +1460,13 @@ export function apply(ctx, config) {
       if (!session || !event) return
       const sessionId = typeof session.id === 'string' ? session.id : ''
       if (sessionId) {
-        const autoToken = touchAutoContinueSession(sessionId)
-        if (event.type === 'turn/end' && isRateLimitFailure(event.data && event.data.reason)) {
-          await maybeScheduleAutoContinue(session, autoToken)
-          return
+        const rateLimitEnd = event.type === 'turn/end' && isRateLimitFailure(event.data && event.data.reason)
+        if (rateLimitEnd || event.type === 'user/message' || event.type === 'turn/start') {
+          const autoToken = touchAutoContinueSession(sessionId)
+          if (rateLimitEnd) {
+            await maybeScheduleAutoContinue(session, autoToken)
+            return
+          }
         }
       }
       if (event.type !== 'user/message') return
